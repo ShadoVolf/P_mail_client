@@ -343,25 +343,25 @@ P_mail_client/
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 4: SMTP-клиент».
 
-### Шаг 5. Локальное хранилище — p_mail_client/storage.py — статус: НЕ НАЧАТ
+### Шаг 5. Локальное хранилище — p_mail_client/storage.py — статус: В РАБОТЕ (код и тесты в main; pytest — в CI, см. журнал)
 
 Цель: кэш писем и данные статистики в SQLite; клиент работает с историей даже когда сервер недоступен.
 
-- [ ] БД `client_data/cache.db`; схема создаётся при старте (CREATE TABLE IF NOT EXISTS):
-  - [ ] `messages`: uid, mailbox, subject, from_, to_, date_ts, size, body, category, severity, is_read, fetched_at;
-  - [ ] `fetch_log`: mailbox, started_at, duration_s, count, error;
-  - [ ] `reply_log`: mailbox, uid, template, sent_at, ok, detail.
-- [ ] API: `upsert_messages`, `get_messages(mailbox, фильтры: текст/период/категория/прочитано)`, `mark_read`, `remove_local(mailbox, uids)`, `get_stats(mailbox, days)`, `top_senders(mailbox, days)`, `last_fetch(mailbox)`, `log_fetch`, `log_reply`.
-- [ ] `get_stats` возвращает: всего писем/размер/непрочитанных, по дням (количество и байты), среднее за день, доли по категориям.
-- [ ] Путь к БД настраивается; тесты — во временном каталоге.
+- [x] БД `client_data/cache.db`; схема создаётся при старте (CREATE TABLE IF NOT EXISTS):
+  - [x] `messages`: uid, mailbox, subject, from_, to_, date_ts, size, body, category, severity, is_read, fetched_at;
+  - [x] `fetch_log`: mailbox, started_at, duration_s, count, error;
+  - [x] `reply_log`: mailbox, uid, template, sent_at, ok, detail.
+- [x] API: `upsert_messages`, `get_messages(mailbox, фильтры: текст/период/категория/прочитано)`, `mark_read`, `remove_local(mailbox, uids)`, `get_stats(mailbox, days)`, `top_senders(mailbox, days)`, `last_fetch(mailbox)`, `log_fetch`, `log_reply`.
+- [x] `get_stats` возвращает: всего писем/размер/непрочитанных, по дням (количество и байты), среднее за день, доли по категориям.
+- [x] Путь к БД настраивается; тесты — во временном каталоге.
 
 Тесты (tests/test_storage.py):
 
-- [ ] вставка и повторный upsert не создают дубликатов (тот же uid);
-- [ ] фильтры по тексту, периоду, категории, прочитанности;
-- [ ] статистика по дням и топ отправителей на фикстурах;
-- [ ] удаление локального кэша ящика не трогает другие;
-- [ ] записи fetch_log/reply_log пишутся и читаются.
+- [x] вставка и повторный upsert не создают дубликатов (тот же uid);
+- [x] фильтры по тексту, периоду, категории, прочитанности;
+- [x] статистика по дням и топ отправителей на фикстурах;
+- [x] удаление локального кэша ящика не трогает другие;
+- [x] записи fetch_log/reply_log пишутся и читаются.
 
 Приёмка: `python -m pytest` зелёный; коммит «Шаг 5: локальное хранилище».
 
@@ -609,6 +609,7 @@ P_mail_client/
 | 2026-12-06 | 4 | SMTP-клиент: p_mail_client/net/smtp_client.py (send_message -> SendResult; AUTH PLAIN -> при отказе AUTH LOGIN как в clients.py; 530/535 — понятные исключения; extra_headers с защитой от инъекций; EmailMessage UTF-8; пароль не попадает в исключения); заглушка tests/smtp_stub.py (aiosmtpd-совместимые ответы: 530/535/504/550, dot-stuffing) | python -m pytest зелёный (57 тестов): без AUTH, AUTH PLAIN, fallback AUTH LOGIN (504), 535/530, 550 в SendResult, extra_headers в письме, кириллица в теме и теле |
 | 2026-12-06 | план (v1.1) | Добавлены требования: все настройки через GUI (11), расширяемость (12), журнал работы в MySQL из DashBoard_New/Options.py — MES1:3306/coordinator, пользователь xampp, своя таблица p_mail_client_log (13); новые шаги 15 (журнал в MySQL) и 16 (механизм расширений); усилены шаг 6 (settings_window — все секции через GUI) и разделы 2, 3, 4, 8, 11 | План соответствует расширенной постановке задачи; шаг 4 отмечен ВЫПОЛНЕН |
 
+| 2026-12-05 | 5 | Локальное хранилище: p_mail_client/storage.py (MessageStore на SQLite: upsert_messages с сохранением is_read, get_messages с фильтрами текст/период/категория/прочитано, mark_read, remove_local, get_stats — итоги, по дням, среднее за день, доли категорий, top_senders, last_fetch, log_fetch/log_reply; путь к БД настраивается) и tests/test_storage.py (19 тестов); добавлен CI-workflow .github/workflows/pytest.yml (python -m pytest на push и PR, Python 3.10/3.12) | python -m pytest выполняется в CI на каждый push; после зелёного прогона во вкладке Actions шаг отмечается ВЫПОЛНЕН |
 Новые записи добавляются после каждого завершённого шага.
 
 ## 10. Предложенные дополнительные функции
