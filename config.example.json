@@ -1,0 +1,35 @@
+{
+  "server": {
+    "smtp_host": "127.0.0.1",
+    "smtp_port": 8025,
+    "pop3_host": "127.0.0.1",
+    "pop3_port": 8110,
+    "timeout_seconds": 10
+  },
+  "mailboxes": [
+    {"login": "errors",  "password": "", "role": "errors",   "title": "Общий лог ошибок",      "in_feeds": true},
+    {"login": "lazurit", "password": "", "role": "warnings", "title": "Предупреждения Лазурит", "in_feeds": true},
+    {"login": "stats",   "password": "", "role": "stats",    "title": "Статистика",             "in_feeds": true}
+  ],
+  "fetch":   {"interval_seconds": 30, "fetch_on_startup": true},
+  "cleanup": {"auto": true, "older_than_days": 30, "keep_unread": false, "interval_hours": 24},
+  "llm": {
+    "enabled": false,
+    "base_url": "http://127.0.0.1:1234/v1",
+    "model": "local-model",
+    "api_key": "",
+    "timeout_seconds": 30,
+    "max_text_length": 4000,
+    "auto_reply": false,
+    "min_reply_interval_seconds": 60
+  },
+  "templates": [
+    {
+      "name": "Предупреждения Лазурит: подтверждение",
+      "roles": ["warnings"],
+      "subject_contains": "",
+      "body": "Здравствуйте, {from_}.\n\nВаше сообщение \"{subject}\" от {date} получено и зарегистрировано.\n\nАвтоответ службы P_Mail_Client.",
+      "use_llm": true
+    }
+  ]
+}
