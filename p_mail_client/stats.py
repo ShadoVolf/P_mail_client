@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Optional, Protocol
 
 #: Day presets offered by the statistics window (plan.md, step 10).
@@ -276,8 +278,17 @@ class StatsService:
         )
 
     def _top_subjects(self, login: str, days: int, limit: int) -> list[TopItem]:
-        """Top subjects of one mailbox over the window (from the cache)."""
-        items = self._store.get_messages(login)
+        """Top subjects of one mailbox over the window (from the cache).
+
+        The window is the same set of UTC days the rest of the summary
+        uses (get_stats/top_senders), so the period selector of the
+        statistics window applies to the subjects as well.
+        """
+        start_day = datetime.now(timezone.utc).date() - timedelta(days=int(days) - 1)
+        start = datetime(
+            start_day.year, start_day.month, start_day.day, tzinfo=timezone.utc
+        )
+        items = self._store.get_messages(login, date_from=start)
         counts: dict[str, list[int]] = {}
         for item in items:
             subject = str(item.get("subject", "")).strip() or "(без темы)"
@@ -288,10 +299,24 @@ class StatsService:
         return [TopItem(name, c, b) for name, (c, b) in ranked[: max(0, limit)]]
 
     def export_csv(self, path: Any, summary: StatsSummary) -> Any:
-        """Write the summary table to a CSV file; returns the path."""
-        from pathlib import Path
+        """Write the summary table to a CSV file; returns the path.
 
-        target = Path(str(path))
+        ``path`` may be a plain path or the dict a DearPyGui file
+        dialog returns (``file_path`` and friends), like ``_eml_path``
+        of the controller does for the .eml export.
+        """
+        raw: object = path
+        if isinstance(raw, dict):
+            raw = (
+                raw.get("file_path")
+                or raw.get("full_path")
+                or raw.get("file_name")
+                or ""
+            )
+        text = str(raw or "").strip()
+        if not text:
+            raise StatsError("путь экспорта не выбран")
+        target = Path(text)
         if target.suffix.lower() != ".csv":
             target = target.with_suffix(".csv")
         try:

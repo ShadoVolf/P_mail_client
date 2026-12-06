@@ -602,12 +602,14 @@ class MessageStore:
 
         The auto reply procedure of step 13 uses it for the "one reply
         per uid" rule: a repeated fetch of the same message never
-        sends a second reply.
+        sends a second reply. Manual sends have no source uid, so
+        their empty ``uid`` never enters the set.
         """
         mb = _norm_mailbox(mailbox)
         with self._cursor() as cur:
             cur.execute(
-                "SELECT DISTINCT uid FROM reply_log WHERE mailbox = ? AND ok = 1",
+                "SELECT DISTINCT uid FROM reply_log"
+                " WHERE mailbox = ? AND ok = 1 AND uid != ''",
                 (mb,),
             )
             return {str(row["uid"]) for row in cur.fetchall()}
