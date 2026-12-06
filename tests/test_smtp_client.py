@@ -286,6 +286,28 @@ def test_cyrillic_body_survives(open_stub):
     assert text == BODY + "\n"
 
 
+def test_date_header_parses_as_aware(open_stub):
+    """The Date header must parse back into an aware datetime.
+
+    The plain ``formatdate(localtime=False)`` emits the "-0000" zone
+    (unknown), which parses as a naive datetime and later breaks the
+    age comparisons of the cleanup (found by the step 14 e2e run).
+    """
+    from email.utils import parsedate_to_datetime
+
+    send_message(
+        open_stub.host,
+        open_stub.port,
+        "errors@server",
+        "lazurit@server",
+        SUBJECT,
+        BODY,
+    )
+    received = open_stub.messages[0].message
+    date_dt = parsedate_to_datetime(received["Date"])
+    assert date_dt.tzinfo is not None
+
+
 # -- transport errors ---------------------------------------------------------------
 
 

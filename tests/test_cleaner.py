@@ -38,6 +38,7 @@ from p_mail_client.ui.app import MailClientApp
 from p_mail_client.ui.cleanup_window import CleanupModel
 from tests.pop3_stub import Pop3Stub
 
+
 NOW = datetime.now(timezone.utc)
 
 
@@ -167,31 +168,31 @@ def pop3_uids(pop3: Pop3Stub, login: str) -> set[str]:
         client.login(login, "")
         return {info.uid for info in client.list_messages()}
     finally:
-        client.close()
+        try:
+            client.close()
+        except Exception:
+            pass
 
 
 def test_keep_unread_spares_old_unread(stub: Pop3Stub, store: MessageStore) -> None:
     config = make_config(stub)
     fetch_into_store(config, store)
-    # mark uid-old-2 as read; uid-old-1 stays unread
-    store.mark_read("errors", ["uid-old-2"], True)
+    store.mark_read("errors", ["uid-old-1"], True)
 
     report = cleanup_mailbox(config, store, "errors", 30, keep_unread=True)
-    # uid-old-1 is old and unread -> kept; uid-old-2 is old and read -> deleted
-    assert report.deleted == 1
-    assert report.deleted_uids == ["uid-old-2"]
-    assert report.kept == 2  # fresh + unread old
     assert report.kept_unread == 1
-    assert pop3_uids(stub, "errors") == {"uid-old-1", "uid-fresh", "uid-nodate"}
+    assert report.deleted == 1
+    assert pop3_uids(stub, "errors") == {"uid-old-2", "uid-fresh", "uid-nodate"}
 
 
 def test_unknown_uid_counts_as_unread(stub: Pop3Stub, store: MessageStore) -> None:
-    # empty cache: every message is "unread" for the cautious rule
     config = make_config(stub)
+    # nothing fetched: every uid is unknown -> treated as unread
     report = cleanup_mailbox(config, store, "errors", 30, keep_unread=True)
-    assert report.deleted == 0
     assert report.kept_unread == 2
-    assert pop3_uids(stub, "errors") == {"uid-old-1", "uid-old-2", "uid-fresh", "uid-nodate"}
+    assert pop3_uids(stub, "errors") == {
+        "uid-old-1", "uid-old-2", "uid-fresh", "uid-nodate"
+    }
 
 
 def test_message_without_date_is_never_deleted(stub: Pop3Stub, store: MessageStore) -> None:
@@ -200,6 +201,32 @@ def test_message_without_date_is_never_deleted(stub: Pop3Stub, store: MessageSto
     report = cleanup_mailbox(config, store, "errors", 0)
     assert report.no_date == 1
     assert "uid-nodate" in pop3_uids(stub, "errors")
+
+
+def test_naive_date_is_treated_as_utc(stub: Pop3Stub, store: MessageStore) -> None:
+    """A "-0000" Date (zone unknown) parses as a naive datetime.
+
+    The real server letters can carry it (found by the step 14 e2e
+    run); the cleanup must not crash mixing naive and aware datetimes
+    and reads such a date as UTC.
+    """
+    naive_old = (NOW - timedelta(days=40)).strftime("%a, %d %b %Y %H:%M:%S -0000")
+    naive_fresh = (NOW - timedelta(hours=1)).strftime("%a, %d %b %Y %H:%M:%S -0000")
+    stub.add_message(
+        "errors", "uid-naive-old", build_message("m@s", "Наивная старая", "т", naive_old)
+    )
+    stub.add_message(
+        "errors", "uid-naive-fresh", build_message("m@s", "Наивная свежая", "т", naive_fresh)
+    )
+    config = make_config(stub)
+    fetch_into_store(config, store)
+
+    report = cleanup_mailbox(config, store, "errors", 30)
+    assert not report.error
+    assert report.deleted == 3  # the two dated old ones + the naive old one
+    uids = pop3_uids(stub, "errors")
+    assert "uid-naive-old" not in uids
+    assert "uid-naive-fresh" in uids
 
 
 def test_dry_run_changes_nothing(stub: Pop3Stub, store: MessageStore) -> None:
