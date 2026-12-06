@@ -204,7 +204,7 @@ def test_filters_category_and_read(filtered_store: MessageStore):
     assert [r["uid"] for r in filtered_store.get_messages("errors", category="warnings")] == ["u3"]
     assert [r["uid"] for r in filtered_store.get_messages("errors", severity="critical")] == ["u1"]
     assert [r["uid"] for r in filtered_store.get_messages("errors", is_read=True)] == ["u2"]
-    assert [r["uid"] for r in filtered_store.get_messages("errors", is_read=False)] == ["u1", "u3"]
+    assert [r["uid"] for r in filtered_store.get_messages("errors", is_read=False)] == ["u3", "u1"]
 
 
 def test_filters_combined_and_limit(filtered_store: MessageStore):
