@@ -260,9 +260,17 @@ def section(title: str, *, parent: int | str | None = None) -> int | str:
     return label_id
 
 
-def hint(text: str, *, parent: int | str | None = None, wrap: int = 0) -> int | str:
+def hint(
+    text: str,
+    *,
+    parent: int | str | None = None,
+    wrap: int = 0,
+    tag: Optional[int | str] = None,
+) -> int | str:
     """Add muted secondary helper text."""
     kwargs: dict[str, Any] = {"color": MUTED, "wrap": wrap}
+    if tag is not None:
+        kwargs["tag"] = tag
     if parent is not None:
         kwargs["parent"] = parent
     return dpg.add_text(text, **kwargs)
