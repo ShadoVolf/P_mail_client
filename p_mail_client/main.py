@@ -7,7 +7,7 @@ import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from p_mail_client.cleaner import (
     AutoCleanupScheduler,
@@ -17,6 +17,7 @@ from p_mail_client.cleaner import (
 from p_mail_client.config import Config, ConfigError, load_config, save_config
 from p_mail_client.llm.classify import ClassifyReport, classify_mailbox
 from p_mail_client.llm.client import LlmClient, LlmError
+from p_mail_client.llm.templates import AutoReplyReport, auto_reply_pass
 from p_mail_client.net.pop3_client import Pop3Client, Pop3ClientError
 from p_mail_client.scheduler import (
     FetchReport,
@@ -147,11 +148,27 @@ class AppController:
 
         The report is queued for the GUI (``drain_ui_reports``) as well,
         so the background scheduler can deliver its results without
-        touching DearPyGui from the worker thread.
+        touching DearPyGui from the worker thread. With
+        ``llm.auto_reply`` enabled the freshly downloaded messages are
+        collected and answered right after the fetch (step 13); the
+        reply pass report is queued for the GUI too.
         """
-        report = fetch_mailboxes(self._config, self._store)
+        fresh: list[tuple[str, Any]] = []
+        if self._config.llm.auto_reply:
+            def _collect(mailbox: str, message: Any) -> None:
+                fresh.append((mailbox, message))
+
+            report = fetch_mailboxes(
+                self._config, self._store, on_new_message=_collect
+            )
+        else:
+            report = fetch_mailboxes(self._config, self._store)
         self._last_fetch_at = report.started_at
         self._ui_reports.append(report)
+        if fresh:
+            reply_report = self.run_auto_replies(fresh)
+            if reply_report is not None and (reply_report.sent or reply_report.errors):
+                self._ui_reports.append(reply_report)
         return report
 
     def background_fetch(self) -> FetchReport:
@@ -351,6 +368,57 @@ class AppController:
         if not updated:
             return f"письмо {uid} не найдено в кэше ящика {mailbox}"
         return f"категория письма {uid}: {value}"
+
+    # -- step 13: auto replies by templates ---------------------------------
+
+    def run_auto_replies(
+        self, fresh: list[tuple[str, Any]]
+    ) -> Optional[AutoReplyReport]:
+        """Answer the freshly fetched messages by the templates (step 13).
+
+        ``fresh`` is the (login, message) list collected by the fetch
+        pass. Each mailbox is answered by one ``auto_reply_pass``; the
+        combined report is returned for the status bar and the GUI
+        queue. Storage or configuration problems never raise: the
+        pass reports them as errors.
+        """
+        if not fresh:
+            return None
+        by_mailbox: dict[str, list[Any]] = {}
+        for login, message in fresh:
+            by_mailbox.setdefault(str(login).lower().strip(), []).append(message)
+
+        client = None
+        if self._config.llm.enabled:
+            client = self.llm_client()
+
+        combined = AutoReplyReport(mailbox=", ".join(by_mailbox))
+        for login, messages in by_mailbox.items():
+            try:
+                report = auto_reply_pass(
+                    self._config,
+                    self._store,
+                    login,
+                    messages,
+                    llm_client=client,
+                )
+            except Exception as exc:  # never break the fetch by replies
+                combined.error = f"{login}: {exc}"
+                continue
+            combined.sent += report.sent
+            combined.skipped += report.skipped
+            combined.errors.extend(report.errors)
+            combined.outcomes.extend(report.outcomes)
+            if report.error:
+                combined.errors.append(f"{login}: {report.error}")
+        return combined
+
+    def reply_log(self, login: str, limit: int = 50) -> list[dict]:
+        """Recent auto/manual replies of one mailbox (step 13 journal)."""
+        try:
+            return self._store.get_reply_log(login, limit=limit)
+        except StorageError:
+            return []
 
     def close(self) -> None:
         self.stop_background_fetch()
