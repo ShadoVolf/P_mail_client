@@ -8,7 +8,7 @@ in the journal of step 15).
 
 The watch rules live in ``dozor_rules.json`` inside the extensions
 directory (created by the window of the extension itself). Every rule
-is ``{"from_contains": str, "subject_contains": str}`` -- an empty
+is ``{"from_contains": str, "subject_contains": str}"` -- an empty
 field matches anything, matching is case-insensitive substring.
 
 This module is the reference for writing your own extensions: copy
@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 EXTENSION_NAME = "dozor"
 

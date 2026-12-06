@@ -42,7 +42,7 @@ import importlib.util
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Optional
 
 
 class ExtensionError(Exception):
@@ -374,7 +374,7 @@ def _import_extension_module(path: Path, name: str) -> Any:
     if spec is None or spec.loader is None:
         raise ExtensionError(f"не удалось создать модуль из {path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)  # noqa: mypy: runtime module loading
+    spec.loader.exec_module(module)  # dynamic loading of a plugin module
     return module
 
 
