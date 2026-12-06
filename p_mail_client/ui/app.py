@@ -19,6 +19,7 @@ from p_mail_client.ui import layout, theme
 from p_mail_client.ui.cleanup_window import CleanupModel, CleanupWindow
 from p_mail_client.ui.compose_window import ComposeActions, ComposeModel, ComposeWindow
 from p_mail_client.ui.feeds import FeedBoard, FeedStore, FeedsView
+from p_mail_client.ui.llm_window import LlmActions, LlmModel, LlmWindow
 from p_mail_client.ui.message_view import MessageActions, MessageView, MessageWindow
 from p_mail_client.ui.settings_window import SettingsWindow
 from p_mail_client.ui.stats_window import StatsModel, StatsWindow
@@ -91,6 +92,7 @@ class MailClientApp:
         self._compose_window: ComposeWindow | None = None
         self._stats_window: StatsWindow | None = None
         self._cleanup_window: CleanupWindow | None = None
+        self._llm_window: LlmWindow | None = None
         self._last_status_refresh = 0.0
 
     @property
@@ -207,7 +209,7 @@ class MailClientApp:
             )
             dpg.add_menu_item(
                 label="LLM",
-                callback=lambda: self._show_notice("LLM", "Окно LLM-аналитики будет подключено на шаге 12."),
+                callback=self._on_open_llm,
             )
             dpg.add_menu_item(label="Настройки", callback=self.open_settings)
 
@@ -497,6 +499,34 @@ class MailClientApp:
         )
         self._cleanup_window.show()
 
+    def _on_open_llm(self) -> None:
+        """Open the LLM dialog (step 12): connection, analysis, reclassification."""
+        analyzer = getattr(self._controller, "analyze_mailbox", None)
+        if not callable(analyzer):
+            self._show_notice(
+                "LLM",
+                "LLM-анализ доступен при подключённом хранилище (контроллер шага 5+).",
+            )
+            return
+        rect = layout.dialog_rect(
+            *layout.screen_size(), width_ratio=0.52, height_ratio=0.66, min_w=560, min_h=440
+        )
+        actions = LlmActions(
+            healthcheck=self._controller.llm_healthcheck,
+            analyze=lambda login, only_new, on_progress=None: analyzer(
+                login, only_new, on_progress=on_progress
+            ),
+            list_unknown=self._controller.unknown_messages,
+            reclassify=self._controller.reclassify_message,
+        )
+        model = LlmModel(self._controller.config.mailboxes, actions)
+        self._llm_window = LlmWindow(
+            model,
+            rect=(rect.x, rect.y, rect.width, rect.height),
+            on_status=lambda text: self.refresh_status_bar(notice=text),
+        )
+        self._llm_window.show()
+
     def _on_viewport_resize(self, width: int, height: int) -> None:
         self.apply_layout(width, height)
 
@@ -513,7 +543,7 @@ class MailClientApp:
 
         if not cfg.mailboxes:
             theme.hint(
-                "Нет настроенных ящиков. Добавьте их в меню «Настройки».",
+                "нет настроенных ящиков. Добавьте их в меню «Настройки».",
                 parent=self.LEFT_LIST_TAG,
                 wrap=240,
             )
