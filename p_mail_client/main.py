@@ -14,7 +14,21 @@ from p_mail_client.cleaner import (
     CleanupReport,
     cleanup_mailboxes,
 )
-from p_mail_client.config import Config, ConfigError, load_config, save_config
+from p_mail_client.config import Config, ConfigError, build_config, load_config, save_config
+from p_mail_client.dblog import (
+    DbLogError,
+    LogWriter,
+    build_dblog,
+    healthcheck_settings,
+)
+from p_mail_client.extensions.registry import (
+    ClassifierEntry,
+    ExtensionLoadReport,
+    ExtensionRegistry,
+    ExtensionsNotice,
+    load_builtin_extensions,
+    load_directory_extensions,
+)
 from p_mail_client.llm.classify import ClassifyReport, classify_mailbox
 from p_mail_client.llm.client import LlmClient, LlmError
 from p_mail_client.llm.templates import AutoReplyReport, auto_reply_pass
@@ -32,6 +46,109 @@ DEFAULT_CONFIG_PATH = Path("config.json")
 EXAMPLE_CONFIG_PATH = Path("config.example.json")
 
 
+class _ExtensionFeedStore:
+    """FeedStore proxy routing the extension feeds to their providers.
+
+    The feeds area (step 7) reads every feed through ``get_messages``;
+    extension feeds have no storage of their own -- their providers
+    return the rows and this proxy applies the in-feed filters in
+    memory. Real mailboxes are routed to the underlying storage.
+    """
+
+    def __init__(self, base_store: Any, feeds: dict[str, Any]) -> None:
+        self._base = base_store
+        self._feeds = dict(feeds)
+
+    def get_messages(
+        self,
+        mailbox: str,
+        *,
+        text: str = "",
+        date_from: Any = None,
+        date_to: Any = None,
+        category: Optional[str] = None,
+        severity: Optional[str] = None,
+        is_read: Optional[bool] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> list[dict]:
+        provider = self._feeds.get(str(mailbox))
+        if provider is None:
+            return self._base.get_messages(
+                mailbox,
+                text=text,
+                date_from=date_from,
+                date_to=date_to,
+                category=category,
+                severity=severity,
+                is_read=is_read,
+                limit=limit,
+                offset=offset,
+            )
+        rows = _filter_rows(
+            provider(),
+            mailbox=str(mailbox),
+            text=text,
+            date_from=date_from,
+            date_to=date_to,
+            category=category,
+            is_read=is_read,
+        )
+        start = max(0, int(offset))
+        return rows[start:] if limit is None else rows[start : start + int(limit)]
+
+
+def _filter_rows(
+    rows: Any,
+    *,
+    mailbox: str,
+    text: str,
+    date_from: Any,
+    date_to: Any,
+    category: Optional[str],
+    is_read: Optional[bool],
+) -> list[dict]:
+    """Apply the in-feed filters to provider rows (in memory)."""
+    needle = str(text or "").casefold()
+    filtered: list[dict] = []
+    for raw in list(rows or []):
+        if not isinstance(raw, dict):
+            continue
+        row = dict(raw)
+        row.setdefault("mailbox", mailbox)
+        row.setdefault("uid", "")
+        row.setdefault("subject", "")
+        row.setdefault("from_", "")
+        row.setdefault("size", 0)
+        row.setdefault("is_read", 0)
+        row.setdefault("category", "")
+        row.setdefault("severity", "")
+        if needle:
+            haystack = " ".join(
+                str(row.get(key, "") or "") for key in ("subject", "from_", "body")
+            ).casefold()
+            if needle not in haystack:
+                continue
+        if category is not None and str(row.get("category", "") or "") != str(category):
+            continue
+        if is_read is not None and bool(row.get("is_read")) != bool(is_read):
+            continue
+        if date_from is not None or date_to is not None:
+            ts = row.get("date_ts")
+            if ts is None:
+                continue
+            if date_from is not None and float(ts) < float(date_from):
+                continue
+            if date_to is not None and float(ts) > float(date_to):
+                continue
+        filtered.append(row)
+    filtered.sort(
+        key=lambda row: (row.get("date_ts") is None, float(row["date_ts"]) if row.get("date_ts") is not None else 0.0),
+        reverse=True,
+    )
+    return filtered
+
+
 class AppController:
     """Concrete controller linking GUI with Config, MessageStore and Pop3Client."""
 
@@ -41,6 +158,7 @@ class AppController:
         store: MessageStore,
         *,
         config_path: Path = DEFAULT_CONFIG_PATH,
+        dblog: Optional[LogWriter] = None,
     ) -> None:
         self._config = config
         self._store = store
@@ -58,6 +176,18 @@ class AppController:
         # step 11: manual and automatic cleanup
         self._cleanup_guard = threading.Lock()
         self._auto_cleanup: Optional[AutoCleanupScheduler] = None
+        # step 15: journal of the program run in MySQL (queue based,
+        # a DB failure surfaces through the notices deque below)
+        self._dblog_notices: "deque[str]" = deque()
+        self._dblog: LogWriter = (
+            dblog if dblog is not None else build_dblog(
+                config.mysql_log, on_error=self._queue_dblog_notice
+            )
+        )
+        # step 16: extension registry + loading (builtin + directory)
+        self._extensions = ExtensionRegistry(on_error=self._on_extension_error)
+        self._extension_report = ExtensionLoadReport()
+        self._load_extensions()
 
     @property
     def config(self) -> Config:
@@ -130,9 +260,21 @@ class AppController:
 
     def apply_settings(self, new_config: Config) -> Config:
         save_config(self._config_path, new_config)
+        # step 16: compare the extension settings before switching over
+        extensions_changed = (
+            self._config.extensions.directory != new_config.extensions.directory
+            or self._config.extensions.enabled != new_config.extensions.enabled
+        )
         self._config = new_config
         self._fetch_interval = new_config.fetch.interval_seconds
         self._cleanup_settings = new_config.cleanup
+        # step 15: the settings change lands in the journal
+        self.log_event("info", "настройки", detail="конфигурация сохранена и применена")
+        # step 16: extensions reload when their settings changed
+        if extensions_changed:
+            self._load_extensions()  # reads the new config
+            self.log_event("info", "расширение", detail=self._extension_report.status_text())
+            self._ui_reports.append(self._extension_report)
         # step 9: the new interval applies without restarting the scheduler
         if self._scheduler is not None and self._scheduler.is_running:
             self._scheduler.set_interval(self._fetch_interval)
@@ -154,7 +296,9 @@ class AppController:
         reply pass report is queued for the GUI too.
         """
         fresh: list[tuple[str, Any]] = []
-        if self._config.llm.auto_reply:
+        # step 13 collects fresh messages for the auto replies;
+        # step 16 collects them for the extension notifiers as well
+        if self._config.llm.auto_reply or self._extensions.has_notifiers():
             def _collect(mailbox: str, message: Any) -> None:
                 fresh.append((mailbox, message))
 
@@ -165,6 +309,22 @@ class AppController:
             report = fetch_mailboxes(self._config, self._store)
         self._last_fetch_at = report.started_at
         self._ui_reports.append(report)
+        # step 15: every fetch result lands in the MySQL journal
+        for result in report.results:
+            if result.failed:
+                self.log_event("error", "выборка", result.mailbox, result.error)
+            elif result.new_count:
+                self.log_event(
+                    "info", "выборка", result.mailbox, f"новых: {result.new_count}"
+                )
+        # step 16: extension notifiers over the fresh messages
+        if fresh and self._extensions.has_notifiers():
+            for login, message in fresh:
+                for text in self._extensions.collect_notifications(login, message):
+                    self.log_event("info", "расширение", login, text)
+                    self._ui_reports.append(ExtensionsNotice(text))
+        # step 16: post fetch handlers of the extensions
+        self._extensions.dispatch_post_fetch(report)
         if fresh:
             reply_report = self.run_auto_replies(fresh)
             if reply_report is not None and (reply_report.sent or reply_report.errors):
@@ -257,7 +417,7 @@ class AppController:
         dry_run: bool,
     ) -> list[CleanupReport]:
         """Clean the given mailboxes by age (dialog «Очистка», step 11)."""
-        return cleanup_mailboxes(
+        reports: list[CleanupReport] = cleanup_mailboxes(
             self._config,
             self._store,
             logins,
@@ -265,6 +425,20 @@ class AppController:
             keep_unread=keep_unread,
             dry_run=dry_run,
         )
+        # step 15: every cleanup pass lands in the MySQL journal
+        for report in reports:
+            if report.failed:
+                self.log_event("error", "очистка", report.mailbox, report.error)
+            else:
+                prefix = "предпросмотр: " if report.dry_run else ""
+                self.log_event(
+                    "info",
+                    "очистка",
+                    report.mailbox,
+                    f"{prefix}удалено {report.deleted}, оставлено {report.kept}, "
+                    f"без даты {report.no_date}",
+                )
+        return reports
 
     def background_cleanup(self) -> None:
         """Auto cleanup callback: all mailboxes with the configured rules."""
@@ -331,9 +505,18 @@ class AppController:
         only_new: bool = True,
         on_progress=None,
     ) -> ClassifyReport:
-        """Batch LLM analysis of one mailbox (menu «LLM», step 12)."""
+        """Batch LLM analysis of one mailbox (menu «LLM», step 12).
+
+        When the LLM is disabled but an extension registered an
+        alternative classifier (step 16), that classifier runs instead.
+        """
         client = self.llm_client()
         if client is None:
+            classifier = self._extensions.classifier()
+            if classifier is not None:
+                return self._classify_by_extension(
+                    classifier, login, only_new, on_progress=on_progress
+                )
             return ClassifyReport(
                 mailbox=str(login).lower(), error="LLM отключён в настройках (llm.enabled=false)"
             )
@@ -409,6 +592,19 @@ class AppController:
             combined.skipped += report.skipped
             combined.errors.extend(report.errors)
             combined.outcomes.extend(report.outcomes)
+            # step 15: every sent reply (or its failure) lands in the journal
+            for outcome in report.outcomes:
+                if outcome.sent:
+                    self.log_event(
+                        "info",
+                        "автоответ",
+                        login,
+                        f"шаблон «{outcome.template}», кому: {outcome.recipient}",
+                    )
+                elif outcome.error:
+                    self.log_event(
+                        "error", "автоответ", login, f"{outcome.uid}: {outcome.error}"
+                    )
             if report.error:
                 combined.errors.append(f"{login}: {report.error}")
         return combined
@@ -421,9 +617,200 @@ class AppController:
             return []
 
     def close(self) -> None:
+        # step 15: the exit event is flushed by the writer's close() below
+        self.log_event("info", "выход")
         self.stop_background_fetch()
         self.stop_auto_cleanup()
         self._store.close()
+        self._dblog.close()
+
+    # -- step 15: journal of the program run in MySQL ---------------------
+
+    def log_event(
+        self, level: str, event: str, mailbox: str = "", detail: str = ""
+    ) -> None:
+        """Write one event to the run journal; never raises (step 15)."""
+        try:
+            self._dblog.log(level, event, mailbox=mailbox, detail=detail)
+        except Exception:
+            pass  # the journal must never break the client
+
+    def _queue_dblog_notice(self, text: str) -> None:
+        """DB failure notice from the writer thread -> GUI queue (status bar)."""
+        self._dblog_notices.append(str(text))
+
+    def drain_dblog_notices(self) -> list[str]:
+        """Take the journal failure notices queued for the GUI since the last call."""
+        notices = list(self._dblog_notices)
+        self._dblog_notices.clear()
+        return notices
+
+    def dblog_recent(
+        self,
+        limit: int = 50,
+        level: Optional[str] = None,
+        mailbox: Optional[str] = None,
+    ) -> list:
+        """Recent journal records (journal window of step 15)."""
+        return self._dblog.recent(limit, level=level, mailbox=mailbox)
+
+    def dblog_status_text(self) -> str:
+        """Short journal state for the status bar ("журнал MySQL: ...")."""
+        m = self._config.mysql_log
+        if not m.enabled:
+            return "журнал MySQL: выкл"
+        text = f"журнал MySQL: {m.host}:{m.port}/{m.database}"
+        last_error = str(getattr(self._dblog, "last_error", "") or "")
+        if last_error:
+            text += f" (последняя ошибка: {last_error})"
+        return text
+
+    def dblog_healthcheck(self) -> str:
+        """Connection test of the active writer; errors become readable text."""
+        try:
+            return self._dblog.healthcheck()
+        except DbLogError as exc:
+            return f"ошибка: {exc}"
+
+    def dblog_healthcheck_from_dict(self, data: dict) -> str:
+        """Connection test from raw settings-window form values (step 15)."""
+        try:
+            cfg = build_config({"mysql_log": dict(data)})
+        except ConfigError as exc:
+            return f"ошибка настроек: {exc}"
+        try:
+            return healthcheck_settings(cfg.mysql_log)
+        except DbLogError as exc:
+            return f"ошибка: {exc}"
+
+    # -- step 16: extension mechanism -------------------------------------
+
+    def _on_extension_error(self, text: str) -> None:
+        """Extension failure -> journal (step 15) + status bar notice."""
+        self.log_event("warning", "расширение", detail=text)
+        self._dblog_notices.append(text)
+
+    def _load_extensions(self) -> None:
+        """(Re)load the builtin and directory extensions (step 16)."""
+        ext = self._config.extensions
+        self._extensions = ExtensionRegistry(
+            enabled=dict(ext.enabled), on_error=self._on_extension_error
+        )
+        self._extensions.context["extensions_directory"] = str(ext.directory)
+        builtin = load_builtin_extensions(self._extensions)
+        loaded = load_directory_extensions(ext.directory, self._extensions)
+        self._extension_report = ExtensionLoadReport(
+            directory=str(ext.directory),
+            loaded=builtin.loaded + loaded.loaded,
+            errors=builtin.errors + loaded.errors,
+            directory_found=loaded.directory_found,
+        )
+
+    @property
+    def extension_report(self) -> ExtensionLoadReport:
+        """Report of the last extension load (for the status bar)."""
+        return self._extension_report
+
+    def extension_names(self) -> list[str]:
+        """All known extension names (settings window prefill)."""
+        names = list(self._extensions.names)
+        if self._extension_report.loaded:
+            for name in self._extension_report.loaded:
+                if name not in names:
+                    names.append(name)
+        return names
+
+    def extension_menu_entries(self) -> list[dict]:
+        """Menu «Расширения» items: (label, callback) dicts for the app."""
+        return [
+            {"label": entry.label, "callback": entry.callback}
+            for entry in self._extensions.menu_entries()
+        ]
+
+    def extension_feed_mailboxes(self) -> list:
+        """Synthetic mailbox configs of the extension feeds (step 16)."""
+        from p_mail_client.config import MailboxConfig
+
+        return [
+            MailboxConfig(
+                login=entry.name, role="custom",
+                title=f"{entry.name} (расширение)", in_feeds=True,
+            )
+            for entry in self._extensions.feed_entries()
+        ]
+
+    def extension_feed_store(self) -> Optional[Any]:
+        """FeedStore proxy over the storage + extension feed providers."""
+        entries = self._extensions.feed_entries()
+        if not entries:
+            return None
+        return _ExtensionFeedStore(
+            self._store, {entry.name: entry.provider for entry in entries}
+        )
+
+    def stats_export_formats(self) -> list[tuple[str, Any]]:
+        """(format name, handler(path, mailbox, days)) for the stats window."""
+        formats: list[tuple[str, Any]] = [
+            ("CSV", self.export_stats_csv)
+        ]
+        for entry in self._extensions.stats_export_entries():
+            formats.append((entry.name, entry.handler))
+        return formats
+
+    def _classify_by_extension(
+        self,
+        entry: ClassifierEntry,
+        login: str,
+        only_new: bool,
+        on_progress: Any = None,
+    ) -> ClassifyReport:
+        """Batch classification of one mailbox by an extension (step 16)."""
+        mb = str(login).lower().strip()
+        report = ClassifyReport(mailbox=mb)
+        try:
+            messages = (
+                self._store.get_messages(mb, category="")
+                if only_new
+                else self._store.get_messages(mb)
+            )
+        except StorageError as exc:
+            report.error = str(exc)
+            return report
+        total = len(messages)
+        for index, row in enumerate(messages):
+            uid = str(row.get("uid", ""))
+            if on_progress is not None:
+                try:
+                    on_progress(index, total, uid)
+                except Exception:
+                    pass
+            try:
+                result = entry.handler(row)
+                category = str(
+                    result.get("category") if isinstance(result, dict)
+                    else getattr(result, "category", "")
+                )
+                severity = str(
+                    result.get("severity") if isinstance(result, dict)
+                    else getattr(result, "severity", "")
+                )
+            except Exception as exc:  # one message never stops the pass
+                report.failed += 1
+                report.errors.append(f"{uid}: {exc}")
+                continue
+            try:
+                self._store.set_classification(mb, uid, category, severity)
+            except StorageError as exc:
+                report.failed += 1
+                report.errors.append(f"{uid}: {exc}")
+                continue
+            report.analyzed += 1
+        if on_progress is not None:
+            try:
+                on_progress(total, total, "")
+            except Exception:
+                pass
+        return report
 
     # -- step 8: message window & compose actions ------------------------------
 
@@ -433,9 +820,20 @@ class AppController:
             self._store.mark_read(mailbox, [uid], read)
         except StorageError:
             pass
+        # step 15: user action lands in the journal
+        self.log_event(
+            "info", "прочитано" if read else "непрочитано", mailbox, uid
+        )
 
     def delete_message_on_server(self, mailbox: str, uid: str) -> str:
         """Delete one message on the POP3 server (DELE) and in the cache."""
+        notice = self._delete_message_on_server(mailbox, uid)
+        # step 15: user action lands in the journal
+        self.log_event("info", "удаление", mailbox, f"{uid}: {notice}")
+        return notice
+
+    def _delete_message_on_server(self, mailbox: str, uid: str) -> str:
+        """The DELE pass itself (without journaling; step 8 helper)."""
         mb = self._config.mailbox(mailbox)
         password = mb.password if mb is not None else ""
         srv = self._config.server
@@ -497,16 +895,35 @@ class AppController:
 
         srv = self._config.server
         mb = self._config.mailbox(sender)
-        result = send_message(
-            srv.smtp_host,
-            srv.smtp_port,
-            sender=sender,
-            recipient=recipient,
-            subject=subject,
-            body=body,
-            user=sender if mb is not None else None,
-            password=mb.password if mb is not None else None,
-            timeout=srv.timeout_seconds,
+        try:
+            result = send_message(
+                srv.smtp_host,
+                srv.smtp_port,
+                sender=sender,
+                recipient=recipient,
+                subject=subject,
+                body=body,
+                user=sender if mb is not None else None,
+                password=mb.password if mb is not None else None,
+                timeout=srv.timeout_seconds,
+            )
+        except Exception as exc:
+            # step 15: a failed send attempt lands in the journal as well
+            self.log_event(
+                "error",
+                "отправка письма",
+                sender,
+                f"кому: {recipient}; тема: {subject}; ошибка: {exc}",
+            )
+            raise
+        accepted = bool(getattr(result, "accepted", True))
+        # step 15: every outgoing message lands in the journal
+        self.log_event(
+            "info" if accepted else "warning",
+            "отправка письма",
+            sender,
+            f"кому: {recipient}; тема: {subject}"
+            + ("" if accepted else "; сервер не принял"),
         )
         if mb is not None:
             try:
@@ -562,6 +979,10 @@ def create_app(
         cfg, save_target = Config(), Path(config_path)
     store = MessageStore(db_path)
     controller = AppController(cfg, store, config_path=save_target)
+    # step 15: the startup event lands in the MySQL journal
+    controller.log_event(
+        "info", "запуск", detail=f"конфигурация: {save_target}"
+    )
     return MailClientApp(controller), controller
 
 
