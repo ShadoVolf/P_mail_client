@@ -1,0 +1,259 @@
+"""Tests for p_mail_client.ui (theme, layout, MailClientApp, SettingsWindow)."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import dearpygui.dearpygui as dpg
+import pytest
+
+from p_mail_client.config import Config, ConfigError, MailboxConfig, build_config
+from p_mail_client.ui import layout, theme
+from p_mail_client.ui.app import MailClientApp
+from p_mail_client.ui.settings_window import (
+    SettingsWindow,
+    config_to_form_dict,
+    form_dict_to_config,
+)
+
+
+@pytest.fixture()
+def dpg_context():
+    dpg.create_context()
+    try:
+        yield
+    finally:
+        dpg.destroy_context()
+
+
+# -- layout --------------------------------------------------------------------
+
+
+def test_compute_main_layout_1920x1080():
+    screen = layout.Rect(0, 0, 1920, 1080)
+    ml = layout.compute_main_layout(1920, 1080)
+
+    panels = [ml.left, ml.feeds_area, ml.status_bar]
+    for rect in panels:
+        assert rect.inside(screen)
+
+    assert not ml.left.intersects(ml.feeds_area)
+    assert not ml.left.intersects(ml.status_bar)
+    assert not ml.feeds_area.intersects(ml.status_bar)
+
+    # Left panel is roughly ~26% of screen width
+    assert 0.22 <= ml.left.width / 1920 <= 0.30
+
+
+@pytest.mark.parametrize("count", [1, 2, 4])
+def test_feed_layout_non_overlapping_and_inside(count: int):
+    ml = layout.compute_main_layout(1920, 1080)
+    slots = layout.feed_layout(ml.feeds_area, count=count)
+    assert len(slots) == count
+
+    for i, rect in enumerate(slots):
+        assert rect.inside(ml.feeds_area)
+        for j in range(i + 1, len(slots)):
+            assert not rect.intersects(slots[j])
+
+
+def test_feed_layout_invalid_count():
+    area = layout.Rect(0, 0, 800, 600)
+    with pytest.raises(ValueError):
+        layout.feed_layout(area, count=3)
+
+
+def test_dialog_rect_fits_screen():
+    for w, h in [(1920, 1080), (800, 600)]:
+        screen = layout.Rect(0, 0, w, h)
+        dlg = layout.dialog_rect(w, h)
+        assert dlg.inside(screen)
+
+
+# -- theme ---------------------------------------------------------------------
+
+
+def test_palette_all_rgba_len4():
+    assert theme.PALETTE
+    for name, color in theme.PALETTE.items():
+        assert isinstance(color, tuple), name
+        assert len(color) == 4, name
+        assert all(isinstance(c, int) and 0 <= c <= 255 for c in color), name
+
+    for role in ("errors", "warnings", "stats", "inbox", "custom"):
+        col = theme.role_color(role)
+        assert len(col) == 4
+
+
+def test_theme_tags_created_in_dpg_context(dpg_context):
+    created = theme.setup_theme()
+    assert set(created) == set(theme.THEME_TAGS)
+    for tag in theme.THEME_TAGS:
+        assert dpg.does_item_exist(tag)
+    assert dpg.does_item_exist(theme.USE_BUTTON_THEME)
+    assert dpg.does_item_exist(theme.NOT_USE_BUTTON_THEME)
+
+
+# -- app & settings window (controller abstraction) ----------------------------
+
+
+class StubController:
+    def __init__(self, cfg: Config) -> None:
+        self._config = cfg
+        self.saved_configs: list[Config] = []
+        self.refreshed = 0
+
+    @property
+    def config(self) -> Config:
+        return self._config
+
+    def unread_counts(self) -> dict[str, int]:
+        return {mb.login: idx + 1 for idx, mb in enumerate(self._config.mailboxes)}
+
+    def total_messages(self) -> int:
+        return 15
+
+    def last_fetch_text(self) -> str:
+        return "12:00:31"
+
+    def seconds_until_next_fetch(self) -> int:
+        return self._config.fetch.interval_seconds
+
+    def toggle_mailbox_in_feeds(self, login: str) -> Config:
+        mb = self._config.mailbox(login)
+        if mb is not None:
+            mb.in_feeds = not mb.in_feeds
+        return self._config
+
+    def apply_settings(self, new_config: Config) -> Config:
+        self._config = new_config
+        self.saved_configs.append(new_config)
+        return self._config
+
+    def refresh_now(self) -> str:
+        self.refreshed += 1
+        return "обновлено писем: 0"
+
+
+def test_main_app_builds_and_toggles_mailboxes(dpg_context):
+    cfg = build_config(
+        {
+            "mailboxes": [
+                {"login": "errors", "role": "errors", "title": "Ошибки", "in_feeds": True},
+                {"login": "lazurit", "role": "warnings", "title": "Лазурит", "in_feeds": False},
+            ]
+        }
+    )
+    ctrl = StubController(cfg)
+    app = MailClientApp(ctrl)
+    ml = app.build_ui(width=1280, height=800)
+
+    assert dpg.does_item_exist(MailClientApp.LEFT_WIN_TAG)
+    assert dpg.does_item_exist(MailClientApp.FEEDS_WIN_TAG)
+    assert dpg.does_item_exist(MailClientApp.STATUS_WIN_TAG)
+    assert ml.left.width > 0
+    assert "127.0.0.1:8110" in dpg.get_value(MailClientApp.STATUS_TEXT_TAG)
+    assert "писем: 15" in dpg.get_value(MailClientApp.STATUS_TEXT_TAG)
+
+    app._on_toggle_feed("lazurit")
+    assert ctrl.config.mailbox("lazurit").in_feeds is True
+
+
+def test_settings_window_edits_and_saves_all_sections(dpg_context):
+    cfg = build_config(
+        {
+            "mailboxes": [
+                {"login": "errors", "password": "secret", "role": "errors", "in_feeds": True}
+            ],
+            "templates": [
+                {"name": "T1", "roles": ["warnings"], "body": "Hi {from_}", "use_llm": True}
+            ],
+            "mysql_log": {"enabled": True, "password": "dbpw"},
+            "extensions": {"directory": "ext_dir", "enabled": {"sample": True}},
+        }
+    )
+    saved: list[Config] = []
+    win = SettingsWindow(cfg, on_save=saved.append)
+    win.show()
+
+    # Password inputs must be masked
+    assert dpg.get_item_configuration(win._llm_fields["api_key"])["password"] is True
+    assert dpg.get_item_configuration(win._mysql_fields["password"])["password"] is True
+    assert dpg.get_item_configuration(win._mailbox_widgets[0]["password"])["password"] is True
+
+    # Change fetch interval and cleanup days live via widget values
+    dpg.set_value(win._fetch_fields["interval_seconds"], 45)
+    dpg.set_value(win._cleanup_fields["older_than_days"], 14)
+    dpg.set_value(win._mysql_fields["host"], "MES2")
+
+    win._handle_save()
+    assert len(saved) == 1
+    assert saved[0].fetch.interval_seconds == 45
+    assert saved[0].cleanup.older_than_days == 14
+    assert saved[0].mysql_log.host == "MES2"
+    assert saved[0].mysql_log.password == "dbpw"
+    assert saved[0].extensions.enabled == {"sample": True}
+
+
+def test_settings_form_roundtrip_and_validation():
+    cfg = build_config(
+        {
+            "mailboxes": [MailboxConfig("errors", "pw", "errors", "Ошибки", True).__dict__],
+            "mysql_log": {"enabled": True, "host": "MES1", "port": 3306},
+            "extensions": {"directory": "extensions", "enabled": {"notifier": False}},
+        }
+    )
+    form = config_to_form_dict(cfg)
+    rebuilt = form_dict_to_config(form)
+    assert rebuilt == cfg
+
+    form["fetch"]["interval_seconds"] = 2
+    with pytest.raises(ConfigError):
+        form_dict_to_config(form)
+
+
+def test_ui_layer_has_no_direct_poplib_smtplib_or_sqlite_imports():
+    ui_dir = Path(__file__).resolve().parent.parent / "p_mail_client" / "ui"
+    forbidden = {"poplib", "smtplib", "sqlite3"}
+    for py_file in ui_dir.glob("*.py"):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".")[0] not in forbidden, py_file
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".")[0]
+                assert top not in forbidden, py_file
+                assert not node.module.startswith("p_mail_client.net"), py_file
+                assert not node.module.startswith("p_mail_client.storage"), py_file
+
+
+def test_app_controller_create_and_live_settings(tmp_path: Path, dpg_context):
+    from p_mail_client.config import save_config
+    from p_mail_client.main import create_app
+
+    cfg_path = tmp_path / "config.json"
+    example_path = Path(__file__).resolve().parent.parent / "config.example.json"
+    db_path = tmp_path / "cache.db"
+
+    app, ctrl = create_app(config_path=cfg_path, db_path=db_path, example_path=example_path)
+    try:
+        assert len(ctrl.config.mailboxes) == 3
+        app.build_ui(width=1280, height=800)
+        assert ctrl.total_messages() == 0
+
+        # Toggle in_feeds persists config.json
+        ctrl.toggle_mailbox_in_feeds("errors")
+        assert cfg_path.is_file()
+        assert ctrl.config.mailbox("errors").in_feeds is False
+
+        # Live settings update changes fetch interval and cleanup without restart
+        edited = form_dict_to_config(config_to_form_dict(ctrl.config))
+        edited.fetch.interval_seconds = 60
+        edited.cleanup.older_than_days = 7
+        ctrl.apply_settings(edited)
+        assert ctrl.fetch_interval_seconds == 60
+        assert ctrl.cleanup_settings.older_than_days == 7
+    finally:
+        ctrl.close()

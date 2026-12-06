@@ -198,3 +198,32 @@ def test_load_example_from_repo(tmp_path: Path):
     cfg = load_config(p)
     assert len(cfg.mailboxes) == 3
     assert cfg.mailbox("lazurit") is not None
+
+
+def test_mysql_log_and_extensions_defaults_and_validation(tmp_path: Path):
+    cfg = build_config({})
+    assert cfg.mysql_log.enabled is False
+    assert cfg.mysql_log.host == "MES1"
+    assert cfg.mysql_log.port == 3306
+    assert cfg.mysql_log.database == "coordinator"
+    assert cfg.mysql_log.user == "xampp"
+    assert cfg.mysql_log.table == "p_mail_client_log"
+    assert cfg.extensions.directory == "extensions"
+    assert cfg.extensions.enabled == {}
+
+    with pytest.raises(ConfigError, match="mysql_log.table"):
+        build_config({"mysql_log": {"table": "bad-table!"}})
+    with pytest.raises(ConfigError, match="extensions.enabled"):
+        build_config({"extensions": {"enabled": {"ext1": "yes"}}})
+
+    custom = build_config(
+        {
+            "mysql_log": {"enabled": True, "host": "db.local", "port": 3307, "password": "secret"},
+            "extensions": {"directory": "plugins", "enabled": {"ext1": True}},
+        }
+    )
+    out = tmp_path / "full.json"
+    save_config(out, custom)
+    reloaded = load_config(out)
+    assert reloaded.mysql_log == custom.mysql_log
+    assert reloaded.extensions == custom.extensions
