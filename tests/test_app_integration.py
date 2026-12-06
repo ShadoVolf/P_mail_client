@@ -121,6 +121,8 @@ class IntegrationController:
         self.delete_calls: list[tuple[str, str]] = []
         self.save_calls: list[tuple[str, str, object]] = []
         self.sent: list[tuple[str, str, str, str]] = []
+        # step 9: fetch report queue delivered by MailClientApp.poll_background_events
+        self.ui_reports: list = []
 
     @property
     def config(self) -> Config:
@@ -154,6 +156,11 @@ class IntegrationController:
     def refresh_now(self) -> str:
         self.refresh_calls += 1
         return "обновлено писем: 0"
+
+    def drain_ui_reports(self) -> list:
+        """Take the queued fetch reports (scheduler delivery, step 9)."""
+        reports, self.ui_reports = list(self.ui_reports), []
+        return reports
 
     # -- step 8 actions ----------------------------------------------------
 
@@ -267,6 +274,37 @@ def test_refresh_now_updates_status_and_feeds(dpg_context, config, store):
     status = dpg.get_value(MailClientApp.STATUS_TEXT_TAG)
     assert "обновлено писем: 0" in status
     assert len(table_rows("feeds_table_0")) == 2
+
+
+def test_poll_background_events_delivers_fetch_report(dpg_context, config, store):
+    # step 9: the scheduler thread never touches dpg -- the report is
+    # delivered through the queue polled by the render loop.
+    from p_mail_client.scheduler import FetchReport, MailboxFetchResult
+
+    seed_store(store)
+    controller = IntegrationController(config, store)
+    app = build_app(controller)
+    assert len(table_rows("feeds_table_0")) == 2
+
+    controller.ui_reports.append(
+        FetchReport(
+            started_at=0.0,
+            results=[
+                MailboxFetchResult(mailbox="errors", new_count=1, total=3),
+                MailboxFetchResult(mailbox="lazurit", new_count=1, total=2),
+            ],
+        )
+    )
+    app.poll_background_events()
+    status = dpg.get_value(MailClientApp.STATUS_TEXT_TAG)
+    assert "новых: 2" in status
+    # polling is not refresh_now: the controller stub was not touched
+    assert controller.refresh_calls == 0
+    assert controller.drain_ui_reports() == []
+
+    # an empty queue does not reset the notice
+    app.poll_background_events()
+    assert "новых: 2" in dpg.get_value(MailClientApp.STATUS_TEXT_TAG)
 
 
 # -- GUI: message window & compose dialog (step 6 + 8) -------------------------
@@ -428,10 +466,15 @@ def test_controller_refresh_now_populates_cache(pop3_stub, smtp_stub, store):
     controller = AppController(cfg, store)
     try:
         notice = controller.refresh_now()
-        # both mailboxes of the config are fetched: 2 + 1 messages
-        assert "обновлено писем: 3" in notice
+        # both mailboxes of the config are fetched: 2 + 1 messages;
+        # step 9 report text: "новых: N"
+        assert notice == "новых: 3"
         assert len(store.get_messages("errors")) == 2
         assert controller.unread_counts() == {"errors": 2, "lazurit": 1}
+        # the manual pass is queued for the GUI as well
+        reports = controller.drain_ui_reports()
+        assert len(reports) == 1 and reports[0].new_total == 3
+        assert controller.refresh_now() == "новых: 0"
     finally:
         controller.close()
 
