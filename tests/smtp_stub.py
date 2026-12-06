@@ -114,12 +114,17 @@ class _StubSession:
                 if self._data_lines is not None:
                     await self._handle_data_line(line.encode("utf-8"))
                     continue
-                if not line.strip():
-                    continue
                 # A pending AUTH prompt is answered by a bare base64
-                # line without any command word.
+                # line without any command word -- an empty line is the
+                # base64 of an empty password/user and must be answered
+                # (a real server never stays silent on it).
                 if self._auth_stage is not None:
                     await self._auth_answer(line)
+                    continue
+                if not line.strip():
+                    # Outside the AUTH dialog an empty line is a syntax
+                    # error; silently ignoring it would hang the client.
+                    await self._send_line("500 5.5.2 Empty command")
                     continue
                 should_quit = await self._dispatch(line)
                 if should_quit:

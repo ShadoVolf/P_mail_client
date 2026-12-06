@@ -135,7 +135,7 @@ class ComposeWindow:
 
     def show(self, draft: ComposeDraft) -> None:
         """Open the dialog prefilled with the given draft."""
-        import dearpygui as dpg  # lazy: the model works without dpg
+        import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
 
         self._draft = draft
         if dpg.does_item_exist(self._tag):
@@ -179,7 +179,7 @@ class ComposeWindow:
             dpg.add_text("", tag=f"{self._tag}_error")
 
     def _on_send(self) -> None:
-        import dearpygui as dpg  # lazy
+        import dearpygui.dearpygui as dpg  # lazy
 
         draft = ComposeDraft(
             sender=dpg.get_value(f"{self._tag}_from"),

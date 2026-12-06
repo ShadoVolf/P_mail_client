@@ -21,10 +21,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Protocol, Sequence
 
 from p_mail_client.config import MailboxConfig
-from p_mail_client.storage import MessageStore
 
 # -- constants -----------------------------------------------------------
 
@@ -60,6 +59,31 @@ ROLE_COLORS: dict[str, tuple[int, int, int, int]] = {
 def role_color(role: str) -> Optional[tuple[int, int, int, int]]:
     """RGBA tint of a mailbox role, or None when the role has no color."""
     return ROLE_COLORS.get(role)
+
+
+class FeedStore(Protocol):
+    """Structural storage interface used by feed models.
+
+    The ui layer must not import ``p_mail_client.storage`` directly
+    (plan.md, step 6: GUI talks to the storage abstraction only).
+    The concrete ``MessageStore`` of step 5 satisfies this protocol
+    structurally, and so does every test stub providing
+    ``get_messages``.
+    """
+
+    def get_messages(
+        self,
+        mailbox: str,
+        *,
+        text: str = "",
+        date_from: Any = None,
+        date_to: Any = None,
+        category: Optional[str] = None,
+        severity: Optional[str] = None,
+        is_read: Optional[bool] = None,
+        limit: Optional[int] = None,
+        offset: int = 0,
+    ) -> list[dict]: ...
 
 
 # -- model ---------------------------------------------------------------
@@ -125,7 +149,7 @@ class FeedModel:
     def __init__(
         self,
         mailboxes: Sequence[MailboxConfig],
-        store: MessageStore,
+        store: FeedStore,
         *,
         now: Optional[Callable[[], datetime]] = None,
     ) -> None:
@@ -400,7 +424,7 @@ class FeedBoard:
     def __init__(
         self,
         mailboxes: Sequence[MailboxConfig],
-        store: MessageStore,
+        store: FeedStore,
         *,
         slots: int = 4,
         now: Optional[Callable[[], datetime]] = None,
@@ -516,7 +540,7 @@ class FeedsView:
 
     def build(self, parent: int, slot_rects: Sequence[tuple[int, int, int, int]]) -> None:
         """Build a child window per slot at the given layout rectangles."""
-        import dearpygui as dpg  # lazy: the model works without dpg
+        import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
 
         self._parent = parent
         self._slot_rects = list(slot_rects)
@@ -528,7 +552,7 @@ class FeedsView:
 
     def set_slot_rects(self, slot_rects: Sequence[tuple[int, int, int, int]]) -> None:
         """Move/resize the slot windows (viewport resize handler)."""
-        import dearpygui as dpg  # lazy
+        import dearpygui.dearpygui as dpg  # lazy
 
         self._slot_rects = list(slot_rects)
         for index, _feed in enumerate(self._board.feeds):
@@ -539,7 +563,7 @@ class FeedsView:
 
     def set_slot_count(self, count: int) -> None:
         """Toolbar slot switch (1/2/4): re-distribute and rebuild the slots."""
-        import dearpygui as dpg  # lazy
+        import dearpygui.dearpygui as dpg  # lazy
 
         self._board.set_slot_count(count)
         for index in range(len(self._board.feeds) + 4):
@@ -553,7 +577,7 @@ class FeedsView:
 
     def refresh(self) -> None:
         """Refresh the models, rebuild the tables, update the status text."""
-        import dearpygui as dpg  # lazy
+        import dearpygui.dearpygui as dpg  # lazy
 
         self._board.refresh_all()
         for index, feed in enumerate(self._board.feeds):
@@ -633,7 +657,7 @@ class FeedsView:
         self.refresh()
 
     def _apply_filter(self, index: int, text: str) -> None:
-        import dearpygui as dpg  # lazy
+        import dearpygui.dearpygui as dpg  # lazy
 
         feed = self._board.feeds[index]
         feed.set_filter(text=text)
@@ -642,7 +666,7 @@ class FeedsView:
         self._rebuild_table(dpg, index, feed)
 
     def _apply_period(self, index: int, label: str) -> None:
-        import dearpygui as dpg  # lazy
+        import dearpygui.dearpygui as dpg  # lazy
 
         for preset, text in self.PERIOD_LABELS.items():
             if text == label:
@@ -654,7 +678,7 @@ class FeedsView:
                 return
 
     def _apply_sort(self, index: int, label: str) -> None:
-        import dearpygui as dpg  # lazy
+        import dearpygui.dearpygui as dpg  # lazy
 
         for column, text in self.COLUMN_LABELS.items():
             if text == label:
@@ -671,8 +695,11 @@ class FeedsView:
         if feed.is_summary:
             columns.insert(3, "mailbox")
         columns.append("actions")
+        # parent is passed explicitly: the table is (re)built from
+        # refresh() too, outside of the child_window context manager.
         with dpg.table(
             tag=table,
+            parent=self._feed_tag(index),
             header_row=True,
             borders_innerV=True,
             resizable=True,
@@ -729,7 +756,7 @@ class FeedsView:
                 )
 
     def _delete_selected(self) -> None:
-        import dearpygui as dpg  # lazy
+        import dearpygui.dearpygui as dpg  # lazy
 
         if self._selected is not None:
             self._confirm_delete(dpg, self._selected)
