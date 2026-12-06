@@ -57,7 +57,7 @@ def format_headers(message: Mapping[str, Any]) -> list[tuple[str, str]]:
         ("Тема", str(message.get("subject", "") or "(без темы)")),
         ("Дата", format_date(message)),
         ("uid", str(message.get("uid", ""))),
-        ("Размер", format_size(int(message.get("size", 0) or 0)))),
+        ("Размер", format_size(int(message.get("size", 0) or 0))),
     ]
     category = str(message.get("category", "") or "")
     severity = str(message.get("severity", "") or "")
