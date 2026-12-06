@@ -119,6 +119,7 @@ def fetch_mailboxes(
     client_factory: _Pop3Factory = Pop3Client,
     login: str = "",
     password: str = "",
+    on_new_message: Optional[Callable[[str, Any], Any]] = None,
 ) -> FetchReport:
     """Fetch all configured mailboxes; only new (uid) messages are downloaded.
 
@@ -126,6 +127,11 @@ def fetch_mailboxes(
     -> RETR of messages whose uid is missing in the local cache ->
     upsert into the store -> ``fetch_log`` row. One failed mailbox
     does not stop the others: its error lands in the report.
+
+    ``on_new_message(mailbox, message)`` is called for every freshly
+    downloaded message right before the upsert (step 13: the auto
+    reply collector). Its exceptions are swallowed so a broken
+    collector can never break the fetch itself.
     """
     srv = config.server
     started = time.time()
@@ -147,7 +153,13 @@ def fetch_mailboxes(
             for info in infos:
                 if info.uid and info.uid in known:
                     continue
-                fresh.append(client.fetch_message(info.number))
+                message = client.fetch_message(info.number)
+                fresh.append(message)
+                if on_new_message is not None:
+                    try:
+                        on_new_message(mb.login, message)
+                    except Exception:
+                        pass  # a collector failure must not break the fetch
             new_count = store.upsert_messages(mb.login, fresh)
             store.log_fetch(mb.login, started, time.monotonic() - t0, new_count)
         except (Pop3ClientError, StorageError) as exc:
