@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS messages (
     uid        TEXT    NOT NULL,
     subject    TEXT    NOT NULL DEFAULT '',
     from_      TEXT    NOT NULL DEFAULT '',
-    to_       TEXT    NOT NULL DEFAULT '',
+    to_        TEXT    NOT NULL DEFAULT '',
     date_ts    REAL,
     size       INTEGER NOT NULL DEFAULT 0,
     body       TEXT    NOT NULL DEFAULT '',
@@ -596,6 +596,38 @@ class MessageStore:
         for row in rows:
             row["ok"] = bool(row["ok"])
         return rows
+
+    def replied_uids(self, mailbox: str) -> set[str]:
+        """Uids of the messages that already got a successful reply.
+
+        The auto reply procedure of step 13 uses it for the "one reply
+        per uid" rule: a repeated fetch of the same message never
+        sends a second reply.
+        """
+        mb = _norm_mailbox(mailbox)
+        with self._cursor() as cur:
+            cur.execute(
+                "SELECT DISTINCT uid FROM reply_log WHERE mailbox = ? AND ok = 1",
+                (mb,),
+            )
+            return {str(row["uid"]) for row in cur.fetchall()}
+
+    def last_reply_at(self, mailbox: str) -> Optional[float]:
+        """Timestamp of the most recent reply of the mailbox, or None.
+
+        Used by the auto reply pause (min_reply_interval_seconds,
+        plan.md step 13).
+        """
+        mb = _norm_mailbox(mailbox)
+        with self._cursor() as cur:
+            cur.execute(
+                "SELECT MAX(sent_at) AS latest FROM reply_log WHERE mailbox = ?",
+                (mb,),
+            )
+            row = cur.fetchone()
+        if row is None or row["latest"] is None:
+            return None
+        return float(row["latest"])
 
     # -- cleanup log (step 11) -----------------------------------------
 
