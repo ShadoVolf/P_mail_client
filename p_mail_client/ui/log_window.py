@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Protocol, Sequence
 
-from p_mail_client.dblog import LEVELS, LogRecord, format_record
+from p_mail_client.dblog import LEVELS, LogRecord
 
 LOG_WINDOW_TAG = "log_dialog_window"
 
@@ -234,8 +234,6 @@ class LogWindow:
 
     def _build_table(self, dpg) -> None:
         """The records table (levels are color coded)."""
-        from p_mail_client.ui import theme
-
         table = self._tag_of("table")
         if dpg.does_item_exist(table):
             dpg.delete_item(table)
