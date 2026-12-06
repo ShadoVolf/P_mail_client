@@ -139,7 +139,7 @@ class LlmWindow:
     def _tag_of(self, suffix: str) -> str:
         return f"{self._tag}_{suffix}"
 
-    # -- dialog --------------------------------------------------------
+    # -- dialog ----------------------------------------------------------
 
     def show(self) -> None:
         """Open (or rebuild) the LLM dialog."""
@@ -164,7 +164,7 @@ class LlmWindow:
                     label="Проверить соединение",
                     callback=lambda: self._on_healthcheck(),
                 )
-                dpg.add_text("", tag=self._tag_of("health"))
+            dpg.add_text("", tag=self._tag_of("health"))
 
             dpg.add_separator()
 
@@ -281,7 +281,7 @@ class LlmWindow:
 
         progress_tag = self._tag_of("progress")
 
-        def _progress(index: int, total: int, _uid: str) -> bool:
+        def _progress(index: int, total: int, _uid: str) -> None:
             if dpg.does_item_exist(progress_tag) and total > 0:
                 dpg.set_value(progress_tag, min(1.0, index / total))
 
