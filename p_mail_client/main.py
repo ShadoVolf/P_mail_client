@@ -15,6 +15,8 @@ from p_mail_client.cleaner import (
     cleanup_mailboxes,
 )
 from p_mail_client.config import Config, ConfigError, load_config, save_config
+from p_mail_client.llm.classify import ClassifyReport, classify_mailbox
+from p_mail_client.llm.client import LlmClient, LlmError
 from p_mail_client.net.pop3_client import Pop3Client, Pop3ClientError
 from p_mail_client.scheduler import (
     FetchReport,
@@ -95,7 +97,7 @@ class AppController:
         return total
 
     def last_fetch_text(self) -> str:
-        latest: Optional[float] = self._last_fetch_at
+        latest: Optional[float] = None
         for mb in self._config.mailboxes:
             try:
                 row = self._store.last_fetch(mb.login)
@@ -280,6 +282,75 @@ class AppController:
         if self._auto_cleanup is not None:
             self._auto_cleanup.stop()
             self._auto_cleanup = None
+
+    # -- step 12: LLM connection, analysis, manual reclassification ---------
+
+    def llm_client(self) -> Optional[LlmClient]:
+        """Build the LLM client from the current settings (or None when off)."""
+        llm = self._config.llm
+        if not llm.enabled:
+            return None
+        return LlmClient(
+            llm.base_url,
+            llm.model,
+            llm.api_key,
+            timeout_seconds=llm.timeout_seconds,
+            max_text_length=llm.max_text_length,
+        )
+
+    def llm_healthcheck(self) -> str:
+        """Connection test for the LLM window; errors become readable text."""
+        client = self.llm_client()
+        if client is None:
+            return "LLM отключён в настройках (llm.enabled=false)"
+        try:
+            return client.healthcheck()
+        except LlmError as exc:
+            return f"ошибка: {exc}"
+
+    def analyze_mailbox(
+        self,
+        login: str,
+        only_new: bool = True,
+        on_progress=None,
+    ) -> ClassifyReport:
+        """Batch LLM analysis of one mailbox (menu «LLM», step 12)."""
+        client = self.llm_client()
+        if client is None:
+            return ClassifyReport(
+                mailbox=str(login).lower(), error="LLM отключён в настройках (llm.enabled=false)"
+            )
+        try:
+            return classify_mailbox(
+                self._config,
+                self._store,
+                login,
+                only_new=only_new,
+                client=client,
+                on_progress=on_progress,
+            )
+        except (LlmError, StorageError) as exc:
+            return ClassifyReport(mailbox=str(login).lower(), error=str(exc))
+
+    def unknown_messages(self, login: str) -> list[dict]:
+        """Cached messages with the category "unknown" of one mailbox."""
+        try:
+            return self._store.get_messages(login, category="unknown")
+        except StorageError:
+            return []
+
+    def reclassify_message(self, mailbox: str, uid: str, category: str) -> str:
+        """Assign a manual category to one message (reclassification)."""
+        value = str(category).strip().lower()
+        if value not in ("error", "warning", "report", "junk", "unknown"):
+            return f"неизвестная категория: {value!r}"
+        try:
+            updated = self._store.set_classification(mailbox, uid, value, "")
+        except StorageError as exc:
+            return f"ошибка: {exc}"
+        if not updated:
+            return f"письмо {uid} не найдено в кэше ящика {mailbox}"
+        return f"категория письма {uid}: {value}"
 
     def close(self) -> None:
         self.stop_background_fetch()
