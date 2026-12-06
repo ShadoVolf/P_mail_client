@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from collections import deque
@@ -72,7 +73,7 @@ class _ExtensionFeedStore:
         limit: Optional[int] = None,
         offset: int = 0,
     ) -> list[dict]:
-        provider = self._feeds.get(str(mailbox))
+        provider = self._feeds.get(str(mailbox).strip().lower())
         if provider is None:
             return self._base.get_messages(
                 mailbox,
@@ -123,6 +124,7 @@ def _filter_rows(
         row.setdefault("is_read", 0)
         row.setdefault("category", "")
         row.setdefault("severity", "")
+        row.setdefault("date_ts", 0.0)
         if needle:
             haystack = " ".join(
                 str(row.get(key, "") or "") for key in ("subject", "from_", "body")
@@ -176,6 +178,9 @@ class AppController:
         # step 11: manual and automatic cleanup
         self._cleanup_guard = threading.Lock()
         self._auto_cleanup: Optional[AutoCleanupScheduler] = None
+        # step 11: set once the app started the background jobs, so
+        # apply_settings may reconcile the scheduler with the config
+        self._auto_cleanup_wanted = False
         # step 15: journal of the program run in MySQL (queue based,
         # a DB failure surfaces through the notices deque below)
         self._dblog_notices: "deque[str]" = deque()
@@ -265,9 +270,17 @@ class AppController:
             self._config.extensions.directory != new_config.extensions.directory
             or self._config.extensions.enabled != new_config.extensions.enabled
         )
+        # step 15: the journal settings are compared before switching over
+        mysql_changed = self._config.mysql_log != new_config.mysql_log
         self._config = new_config
         self._fetch_interval = new_config.fetch.interval_seconds
         self._cleanup_settings = new_config.cleanup
+        # step 15: changed journal settings rebuild the writer without a
+        # restart, so the status bar and the records stay in sync
+        if mysql_changed:
+            old_writer = self._dblog
+            self._dblog = build_dblog(new_config.mysql_log, on_error=self._queue_dblog_notice)
+            old_writer.close()
         # step 15: the settings change lands in the journal
         self.log_event("info", "настройки", detail="конфигурация сохранена и применена")
         # step 16: extensions reload when their settings changed
@@ -278,10 +291,31 @@ class AppController:
         # step 9: the new interval applies without restarting the scheduler
         if self._scheduler is not None and self._scheduler.is_running:
             self._scheduler.set_interval(self._fetch_interval)
-        # step 11: the auto cleanup picks up the new cleanup settings
-        if self._auto_cleanup is not None and self._auto_cleanup.is_running:
-            self._auto_cleanup.set_interval_hours(new_config.cleanup.interval_hours)
+        # step 11: the auto-cleanup toggle and interval apply without a
+        # restart (only when the app owns the scheduler lifecycle)
+        self._sync_auto_cleanup()
         return self._config
+
+    def _sync_auto_cleanup(self) -> None:
+        """Reconcile the auto-cleanup scheduler with the current config.
+
+        Runs after ``apply_settings``: the toggle starts/stops the
+        scheduler on the fly. ``_auto_cleanup_wanted`` (set by the app
+        startup) keeps the settings window from spawning schedulers in
+        contexts that never started the background jobs.
+        """
+        if not self._auto_cleanup_wanted:
+            return
+        if self._cleanup_settings.auto:
+            if self._auto_cleanup is not None and self._auto_cleanup.is_running:
+                self._auto_cleanup.set_interval_hours(
+                    self._cleanup_settings.interval_hours
+                )
+            else:
+                self.start_auto_cleanup()
+        elif self._auto_cleanup is not None:
+            self._auto_cleanup.stop()
+            self._auto_cleanup = None
 
     # -- step 9: background fetch by interval -----------------------------------
 
@@ -325,7 +359,10 @@ class AppController:
                     self._ui_reports.append(ExtensionsNotice(text))
         # step 16: post fetch handlers of the extensions
         self._extensions.dispatch_post_fetch(report)
-        if fresh:
+        # step 13: the reply pass runs only when the auto replies are on:
+        # the notifiers above collect the fresh letters regardless, so the
+        # flag must gate the replies (not the collection)
+        if fresh and self._config.llm.auto_reply:
             reply_report = self.run_auto_replies(fresh)
             if reply_report is not None and (reply_report.sent or reply_report.errors):
                 self._ui_reports.append(reply_report)
@@ -460,6 +497,7 @@ class AppController:
     def start_auto_cleanup(self) -> None:
         """Start the auto cleanup scheduler (config.cleanup.auto)."""
         self.stop_auto_cleanup()
+        self._auto_cleanup_wanted = True
         if not self._cleanup_settings.auto:
             return
         self._auto_cleanup = AutoCleanupScheduler(
@@ -470,6 +508,7 @@ class AppController:
 
     def stop_auto_cleanup(self) -> None:
         """Stop the auto cleanup scheduler (no-op when not running)."""
+        self._auto_cleanup_wanted = False
         if self._auto_cleanup is not None:
             self._auto_cleanup.stop()
             self._auto_cleanup = None
@@ -744,9 +783,12 @@ class AppController:
         entries = self._extensions.feed_entries()
         if not entries:
             return None
-        return _ExtensionFeedStore(
-            self._store, {entry.name: entry.provider for entry in entries}
-        )
+        # feed mailboxes are normalized by MailboxConfig (lower + strip),
+        # so the proxy keys use the same normalization
+        feeds: dict[str, Any] = {}
+        for entry in entries:
+            feeds.setdefault(str(entry.name).strip().lower(), entry.provider)
+        return _ExtensionFeedStore(self._store, feeds)
 
     def stats_export_formats(self) -> list[tuple[str, Any]]:
         """(format name, handler(path, mailbox, days)) for the stats window."""
@@ -927,13 +969,17 @@ class AppController:
         )
         if mb is not None:
             try:
+                # the manual send is not tied to one cached message, so the
+                # ``uid`` column stays empty (it must not leak recipient
+                # addresses into the "one reply per uid" set) and the
+                # subject goes to ``template`` for the history
                 self._store.log_reply(
                     mb.login,
-                    recipient,
-                    subject,
+                    "",
+                    "(ручная отправка)",
                     time.time(),
                     bool(result.accepted),
-                    result.detail,
+                    f"тема: {subject}; кому: {recipient}; {result.detail}",
                 )
             except StorageError:
                 pass
@@ -962,8 +1008,15 @@ def resolve_initial_config(
     target = Path(config_path)
     if target.is_file():
         return load_config(target), target
-    if Path(example_path).is_file():
-        return load_config(example_path), target
+    candidates = [Path(example_path)]
+    # PyInstaller builds keep the bundled example config in _MEIPASS,
+    # so the exe finds its defaults regardless of the working directory
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / EXAMPLE_CONFIG_PATH.name)
+    for candidate in candidates:
+        if candidate.is_file():
+            return load_config(candidate), target
     return Config(), target
 
 
