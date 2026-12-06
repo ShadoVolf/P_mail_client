@@ -73,6 +73,10 @@ class AutoReplyOutcome:
     sent: bool = False
     reason: str = ""
     error: str = ""
+    #: Template name and recipient of the reply (empty on skips);
+    #: filled for the run journal of step 15.
+    template: str = ""
+    recipient: str = ""
 
 
 @dataclass
@@ -406,7 +410,7 @@ def auto_reply_pass(
         uid = _field(message, "uid").strip()
         subject = _field(message, "subject")
         from_ = _field(message, "from_").strip()
-        outcome = AutoReplyOutcome(uid=uid)
+        outcome = AutoReplyOutcome(uid=uid, recipient=from_)
 
         if uid and uid in replied:
             outcome.reason = "уже отвечено"
@@ -429,6 +433,7 @@ def auto_reply_pass(
             elif not from_:
                 outcome.reason = "у письма нет отправителя"
             else:
+                outcome.template = _template_field(template, "name")
                 body = compose_reply(template, message, llm_client)
                 try:
                     result = send(

@@ -1,2 +1,3 @@
 dearpygui
 requests
+mysql-connector-python
