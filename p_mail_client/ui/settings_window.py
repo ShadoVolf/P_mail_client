@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import dearpygui.dearpygui as dpg
 
@@ -53,12 +53,16 @@ class SettingsWindow:
         config: Config,
         on_save: Callable[[Config], None],
         *,
+        on_test_mysql: Optional[Callable[[dict[str, Any]], str]] = None,
+        known_extensions: Optional[Sequence[str]] = None,
         tag: str = SETTINGS_WINDOW_TAG,
     ) -> None:
         self._config = config
         self._on_save = on_save
+        self._on_test_mysql = on_test_mysql
         self._tag = tag
         self._error_tag = f"{tag}_error"
+        self._mysql_test_tag = f"{tag}_mysql_test"
 
         # Scalar widget references
         self._server_fields: dict[str, int | str] = {}
@@ -72,9 +76,12 @@ class SettingsWindow:
         form = config_to_form_dict(config)
         self._mailboxes_data: list[dict[str, Any]] = list(form["mailboxes"])
         self._templates_data: list[dict[str, Any]] = list(form["templates"])
-        self._extensions_data: list[tuple[str, bool]] = list(
-            form["extensions"]["enabled"].items()
-        )
+        # step 16: prefilled with the extensions discovered by the loader
+        # so the user only flips the checkboxes
+        enabled_map: dict[str, bool] = dict(form["extensions"]["enabled"])
+        for name in known_extensions or []:
+            enabled_map.setdefault(str(name), True)
+        self._extensions_data: list[tuple[str, bool]] = list(enabled_map.items())
 
         self._mailbox_widgets: list[dict[str, int | str]] = []
         self._template_widgets: list[dict[str, int | str]] = []
@@ -529,11 +536,21 @@ class SettingsWindow:
                     default_value=m.connect_timeout_seconds, min_value=1, min_clamped=True, width=150, parent=p
                 ),
             )
+            test_btn = dpg.add_button(
+                label="Проверить соединение",
+                callback=self._on_test_mysql_clicked,
+            )
+            theme.bind(test_btn, theme.USE_BUTTON_THEME)
+            dpg.add_text("", tag=self._mysql_test_tag, wrap=420, show=False)
 
     def _build_extensions_tab(self) -> None:
         ext = self._config.extensions
         with dpg.tab(label="Расширения"):
             theme.section("Подключаемые расширения")
+            theme.hint(
+                "Имя — файл модуля в каталоге расширений. Снятие галочки "
+                "отключает расширение после сохранения настроек."
+            )
             self._ext_dir_field = theme.field(
                 "Каталог расширений",
                 lambda p: dpg.add_input_text(default_value=ext.directory, width=280, parent=p),
@@ -589,6 +606,36 @@ class SettingsWindow:
         if 0 <= index < len(self._extensions_data):
             self._extensions_data.pop(index)
         self._render_extensions()
+
+    # -- MySQL connection test (step 15) ---------------------------------------
+
+    def _collect_mysql_dict(self) -> dict[str, Any]:
+        """Read the current mysql_log form values into a raw dict."""
+        return {
+            "enabled": bool(dpg.get_value(self._mysql_fields["enabled"])),
+            "host": str(dpg.get_value(self._mysql_fields["host"])),
+            "port": int(dpg.get_value(self._mysql_fields["port"])),
+            "database": str(dpg.get_value(self._mysql_fields["database"])),
+            "user": str(dpg.get_value(self._mysql_fields["user"])),
+            "password": str(dpg.get_value(self._mysql_fields["password"])),
+            "table": str(dpg.get_value(self._mysql_fields["table"])),
+            "connect_timeout_seconds": int(
+                dpg.get_value(self._mysql_fields["connect_timeout_seconds"])
+            ),
+        }
+
+    def _on_test_mysql_clicked(self) -> None:
+        """Run the connection test on the current (unsaved) form values."""
+        if self._on_test_mysql is None:
+            result = "проверка соединения недоступна (контроллер шага 15)"
+        else:
+            try:
+                result = str(self._on_test_mysql(self._collect_mysql_dict()))
+            except Exception as exc:
+                result = f"ошибка: {exc}"
+        if dpg.does_item_exist(self._mysql_test_tag):
+            dpg.set_value(self._mysql_test_tag, result)
+            dpg.configure_item(self._mysql_test_tag, show=True)
 
     # -- Collect & save --------------------------------------------------------
 
