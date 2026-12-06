@@ -43,7 +43,11 @@ PERIOD_DAYS: dict[str, Optional[int]] = {
 ALLOWED_SLOT_COUNTS = (1, 2, 4)
 
 #: Sortable columns of the feed table.
-SORT_COLUMNS = ("date", "from", "subject", "size", "mailbox", "read")
+SORT_COLUMNS = ("date", "from", "subject", "size", "mailbox", "read", "category")
+
+#: Server-side categories of the LLM analysis (plan.md, step 12);
+#: the feed filter offers exactly these values plus "все".
+FEED_CATEGORIES = ("error", "warning", "report", "junk", "unknown")
 
 #: Highlight colors of the mailbox roles (RGBA); rows of new messages
 #: are tinted with the color of their mailbox role. "inbox" has no
@@ -127,6 +131,8 @@ def _row_key(row: FeedRow, column: str) -> tuple:
         return (row.mailbox, row.uid)
     if column == "read":
         return (row.is_read, row.uid)
+    if column == "category":
+        return (row.category.casefold(), row.uid)
     raise ValueError(f"unknown feed column: {column!r}; allowed: {', '.join(SORT_COLUMNS)}")
 
 
@@ -161,6 +167,7 @@ class FeedModel:
         self._new_keys: set[tuple[str, str]] = set()
         self._text = ""
         self._period = PERIOD_ALL
+        self._category = ""
         self._sort_column = "date"
         self._sort_desc = True
 
@@ -205,11 +212,22 @@ class FeedModel:
         return self._sort_column
 
     @property
+    def category_filter(self) -> str:
+        """LLM category filter: "" shows all categories (step 12)."""
+        return self._category
+
+    @property
     def sort_desc(self) -> bool:
         """True when the current sort direction is descending."""
         return self._sort_desc
 
-    def set_filter(self, *, text: Optional[str] = None, period: Optional[str] = None) -> None:
+    def set_filter(
+        self,
+        *,
+        text: Optional[str] = None,
+        period: Optional[str] = None,
+        category: Optional[str] = None,
+    ) -> None:
         """Change filters; call refresh() afterwards to apply them."""
         if text is not None:
             self._text = str(text)
@@ -219,6 +237,13 @@ class FeedModel:
                     f"unknown period: {period!r}; allowed: {', '.join(PERIOD_DAYS)}"
                 )
             self._period = period
+        if category is not None:
+            value = str(category).strip().lower()
+            if value and value not in FEED_CATEGORIES:
+                raise ValueError(
+                    f"unknown category: {value!r}; allowed: {', '.join(FEED_CATEGORIES)}"
+                )
+            self._category = value
 
     def sort_by(self, column: str, descending: Optional[bool] = None) -> None:
         """Sort by a column; without ``descending`` keep/choose the default."""
@@ -287,6 +312,7 @@ class FeedModel:
                 mb.login,
                 text=self._text,
                 date_from=date_from,
+                category=self._category or None,
             ):
                 fetched.append((mb, row))
 
@@ -511,10 +537,12 @@ class FeedsView:
     """
 
     PERIOD_LABELS = {PERIOD_ALL: "всё", PERIOD_TODAY: "сегодня", PERIOD_WEEK: "неделя"}
+    CATEGORY_ALL_LABEL = "все"
     COLUMN_LABELS = {
         "date": "Дата",
         "from": "От",
         "subject": "Тема",
+        "category": "Категория",
         "size": "Размер",
         "mailbox": "Ящик",
         "read": "Прочитано",
@@ -640,6 +668,13 @@ class FeedsView:
             callback=lambda sender, _app: self._apply_period(index, dpg.get_value(sender)),
         )
         dpg.add_combo(
+            label="Категория",
+            items=[self.CATEGORY_ALL_LABEL] + list(FEED_CATEGORIES),
+            default_value=feed.category_filter or self.CATEGORY_ALL_LABEL,
+            width=110,
+            callback=lambda sender, _app: self._apply_category(index, dpg.get_value(sender)),
+        )
+        dpg.add_combo(
             label="Сортировка",
             items=[self.COLUMN_LABELS[c] for c in SORT_COLUMNS],
             default_value=self.COLUMN_LABELS[feed.sort_column],
@@ -677,6 +712,17 @@ class FeedsView:
                 self._rebuild_table(dpg, index, feed)
                 return
 
+    def _apply_category(self, index: int, label: str) -> None:
+        """Category filter of step 12: one LLM category or all."""
+        import dearpygui.dearpygui as dpg  # lazy
+
+        feed = self._board.feeds[index]
+        value = "" if label == self.CATEGORY_ALL_LABEL else label
+        feed.set_filter(category=value)
+        feed.refresh()
+        self._update_heading(dpg, index, feed)
+        self._rebuild_table(dpg, index, feed)
+
     def _apply_sort(self, index: int, label: str) -> None:
         import dearpygui.dearpygui as dpg  # lazy
 
@@ -691,7 +737,7 @@ class FeedsView:
         table = self._table_tag(index)
         if dpg.does_item_exist(table):
             dpg.delete_item(table)
-        columns = ["read", "date", "from", "subject", "size"]
+        columns = ["read", "date", "from", "subject", "category", "size"]
         if feed.is_summary:
             columns.insert(3, "mailbox")
         columns.append("actions")
@@ -714,7 +760,7 @@ class FeedsView:
 
     def _build_table_rows(self, dpg, index: int, feed: FeedModel) -> None:
         table = self._table_tag(index)
-        columns = ["read", "date", "from", "subject", "size"]
+        columns = ["read", "date", "from", "subject", "category", "size"]
         if feed.is_summary:
             columns.insert(3, "mailbox")
         for row in feed.rows:
@@ -805,6 +851,8 @@ class FeedsView:
             return (row.from_, role_color(row.role) if row.is_new else None)
         if column == "subject":
             return (row.subject, role_color(row.role) if row.is_new else None)
+        if column == "category":
+            return (row.category or "-", role_color(row.role) if row.is_new else None)
         if column == "size":
             return (f"{row.size}", role_color(row.role) if row.is_new else None)
         if column == "mailbox":
