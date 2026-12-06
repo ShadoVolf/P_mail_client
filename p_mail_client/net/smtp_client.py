@@ -44,8 +44,8 @@ class SendResult:
     delivery. ``code``/``detail`` carry the SMTP reply of the final
     recipient (250 on success, the refusal code otherwise).
     ``mechanism`` is the AUTH mechanism that succeeded ("PLAIN" or
-    "LOGIN"; "" when no AUTH was attempted). ``size`` is the number
-    of submitted octets.
+    "LOGIN"; "" when no AUTH was attempted). ``size`` is the number of
+    submitted octets.
     """
 
     accepted: bool
@@ -96,7 +96,11 @@ def _build_message(
     message["From"] = sender
     message["To"] = recipient
     message["Subject"] = subject
-    message["Date"] = formatdate(localtime=False)
+    # usegmt=True formats the zone as "GMT" (RFC 5322) so the Date
+    # header always parses back into an aware datetime; the plain
+    # localtime=False variant emits "-0000" (zone unknown), which
+    # parses as a naive datetime and breaks age comparisons (step 14).
+    message["Date"] = formatdate(usegmt=True)
     for name, value in _check_extra_headers(extra_headers).items():
         message[name] = value
     message.set_content(body, charset="utf-8")

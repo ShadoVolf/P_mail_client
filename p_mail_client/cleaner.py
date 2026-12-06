@@ -94,6 +94,16 @@ def _now_dt(now: Optional[float]) -> datetime:
     return datetime.fromtimestamp(ts, tz=timezone.utc)
 
 
+def _as_utc(value: datetime) -> datetime:
+    """Normalize a parsed Date header; a naive value means "-0000"
+    (zone unknown) and is conservatively read as UTC so the age
+    comparison never mixes naive and aware datetimes (step 14 e2e).
+    """
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
 def _is_unread(uid: str, cache: dict[str, bool]) -> bool:
     """True when the message is unread in the cache or unknown (caution)."""
     return not cache.get(uid, False)
@@ -146,7 +156,7 @@ def cleanup_mailbox(
             if date_dt is None:
                 report.no_date += 1
                 continue
-            if date_dt >= threshold:
+            if _as_utc(date_dt) >= threshold:
                 report.kept += 1
                 continue
             if keep_unread and _is_unread(info.uid, cache):
@@ -238,6 +248,7 @@ def reports_status_text(reports: list[CleanupReport]) -> str:
 
 
 # -- automatic cleanup --------------------------------------------------------
+
 
 class AutoCleanupScheduler:
     """FetchScheduler-based periodic cleanup (at startup + every interval).
