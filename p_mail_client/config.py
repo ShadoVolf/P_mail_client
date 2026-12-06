@@ -75,6 +75,24 @@ class ReplyTemplate:
 
 
 @dataclass
+class MySQLLogSettings:
+    enabled: bool = False
+    host: str = "MES1"
+    port: int = 3306
+    database: str = "coordinator"
+    user: str = "xampp"
+    password: str = ""
+    table: str = "p_mail_client_log"
+    connect_timeout_seconds: int = 5
+
+
+@dataclass
+class ExtensionsSettings:
+    directory: str = "extensions"
+    enabled: dict[str, bool] = field(default_factory=dict)
+
+
+@dataclass
 class Config:
     server: ServerSettings = field(default_factory=ServerSettings)
     mailboxes: list[MailboxConfig] = field(default_factory=list)
@@ -82,6 +100,8 @@ class Config:
     cleanup: CleanupSettings = field(default_factory=CleanupSettings)
     llm: LLMSettings = field(default_factory=LLMSettings)
     templates: list[ReplyTemplate] = field(default_factory=list)
+    mysql_log: MySQLLogSettings = field(default_factory=MySQLLogSettings)
+    extensions: ExtensionsSettings = field(default_factory=ExtensionsSettings)
 
     def mailbox(self, login: str) -> Optional[MailboxConfig]:
         """Return mailbox by login (case-insensitive) or None."""
@@ -261,6 +281,45 @@ def _parse_templates(data: Any) -> list[ReplyTemplate]:
     return [_parse_template(item, i) for i, item in enumerate(data)]
 
 
+def _parse_mysql_log(data: Any) -> MySQLLogSettings:
+    d = _require_dict(data if data is not None else {}, "mysql_log")
+    table = _str_field(d, "table", "p_mail_client_log", name="mysql_log.table").strip()
+    if not table or not re.match(r"^[a-zA-Z0-9_]+$", table):
+        raise ConfigError(f"mysql_log.table: invalid table name {table!r}")
+    return MySQLLogSettings(
+        enabled=_bool_field(d, "enabled", False, name="mysql_log.enabled"),
+        host=_str_field(d, "host", "MES1", name="mysql_log.host"),
+        port=_int_field(d, "port", 3306, min_val=1, max_val=65535, name="mysql_log.port"),
+        database=_str_field(d, "database", "coordinator", name="mysql_log.database"),
+        user=_str_field(d, "user", "xampp", name="mysql_log.user"),
+        password=_str_field(d, "password", "", name="mysql_log.password"),
+        table=table,
+        connect_timeout_seconds=_int_field(
+            d, "connect_timeout_seconds", 5, min_val=1, name="mysql_log.connect_timeout_seconds"
+        ),
+    )
+
+
+def _parse_extensions(data: Any) -> ExtensionsSettings:
+    d = _require_dict(data if data is not None else {}, "extensions")
+    directory = _str_field(d, "directory", "extensions", name="extensions.directory").strip()
+    if not directory:
+        raise ConfigError("extensions.directory: must not be empty")
+    enabled_raw = d.get("enabled", {})
+    if not isinstance(enabled_raw, dict):
+        raise ConfigError(
+            f"extensions.enabled must be an object, got {type(enabled_raw).__name__}"
+        )
+    enabled: dict[str, bool] = {}
+    for k, v in enabled_raw.items():
+        if not isinstance(k, str) or not k.strip():
+            raise ConfigError("extensions.enabled: keys must be non-empty strings")
+        if not isinstance(v, bool):
+            raise ConfigError(f"extensions.enabled[{k!r}]: expected boolean")
+        enabled[k.strip()] = v
+    return ExtensionsSettings(directory=directory, enabled=enabled)
+
+
 def build_config(data: Any) -> Config:
     """Build and validate Config from a Python dict (parsed JSON)."""
     d = _require_dict(data, "config root")
@@ -271,6 +330,8 @@ def build_config(data: Any) -> Config:
         cleanup=_parse_cleanup(d.get("cleanup")),
         llm=_parse_llm(d.get("llm")),
         templates=_parse_templates(d.get("templates")),
+        mysql_log=_parse_mysql_log(d.get("mysql_log")),
+        extensions=_parse_extensions(d.get("extensions")),
     )
 
 
@@ -299,6 +360,8 @@ def _to_dict(cfg: Config) -> dict:
         "cleanup": asdict(cfg.cleanup),
         "llm": asdict(cfg.llm),
         "templates": [asdict(t) for t in cfg.templates],
+        "mysql_log": asdict(cfg.mysql_log),
+        "extensions": asdict(cfg.extensions),
     }
 
 
