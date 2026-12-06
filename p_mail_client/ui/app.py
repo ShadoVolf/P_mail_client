@@ -20,6 +20,7 @@ from p_mail_client.ui.cleanup_window import CleanupModel, CleanupWindow
 from p_mail_client.ui.compose_window import ComposeActions, ComposeModel, ComposeWindow
 from p_mail_client.ui.feeds import FeedBoard, FeedStore, FeedsView
 from p_mail_client.ui.llm_window import LlmActions, LlmModel, LlmWindow
+from p_mail_client.ui.log_window import LogActions, LogModel, LogWindow
 from p_mail_client.ui.message_view import MessageActions, MessageView, MessageWindow
 from p_mail_client.ui.settings_window import SettingsWindow
 from p_mail_client.ui.stats_window import StatsModel, StatsWindow
@@ -73,6 +74,7 @@ class MailClientApp:
     STATUS_WIN_TAG = "main_status_bar_window"
     STATUS_TEXT_TAG = "main_status_bar_text"
     NOTICE_POPUP_TAG = "main_feature_notice_modal"
+    MENU_BAR_TAG = "main_menu_bar"
 
     def __init__(self, controller: ClientController) -> None:
         self._controller = controller
@@ -93,6 +95,7 @@ class MailClientApp:
         self._stats_window: StatsWindow | None = None
         self._cleanup_window: CleanupWindow | None = None
         self._llm_window: LlmWindow | None = None
+        self._log_window: LogWindow | None = None
         self._last_status_refresh = 0.0
 
     @property
@@ -179,15 +182,26 @@ class MailClientApp:
         """Fetch-report queue poll + 1 Hz status bar countdown refresh.
 
         Called once per rendered frame from the main loop; safe to call
-        directly in tests (no-op without a running scheduler).
+        directly in tests (no-op without a running scheduler). Since step
+        15 the journal failure notices (MySQL writer thread) are drained
+        here too: they surface in the status bar the same way.
         """
+        notices: list[str] = []
+        drain_notices = getattr(self._controller, "drain_dblog_notices", None)
+        if callable(drain_notices):
+            notices = drain_notices()
         drain = getattr(self._controller, "drain_ui_reports", None)
         if callable(drain):
             reports = drain()
             if reports:
                 notice = reports[-1].status_text()
+                if notices:
+                    notice = f"{notice} | {notices[-1]}"
                 self._after_data_change(notice)
                 return
+        if notices:
+            self.refresh_status_bar(notice=notices[-1])
+            return
         now = time.monotonic()
         if now - self._last_status_refresh >= 1.0:
             self._last_status_refresh = now
@@ -196,7 +210,7 @@ class MailClientApp:
     # -- UI construction -------------------------------------------------------
 
     def _build_menu_bar(self) -> None:
-        with dpg.viewport_menu_bar():
+        with dpg.viewport_menu_bar(tag=self.MENU_BAR_TAG):
             dpg.add_menu_item(label="Обновить", callback=self._on_refresh_clicked)
             dpg.add_menu_item(label="Ящики", callback=self._on_toggle_mailboxes_panel)
             dpg.add_menu_item(
@@ -211,7 +225,45 @@ class MailClientApp:
                 label="LLM",
                 callback=self._on_open_llm,
             )
+            dpg.add_menu_item(
+                label="Журнал",
+                callback=self._on_open_log,
+            )
             dpg.add_menu_item(label="Настройки", callback=self.open_settings)
+            self._build_extensions_menu()
+
+    def _build_extensions_menu(self) -> None:
+        """Menu «Расширения» from the registry entry points (step 16).
+
+        Every enabled extension that registered a menu item appears
+        here; its callback opens the extension window. Without any
+        extensions the item stays disabled with a hint.
+        """
+        provider = getattr(self._controller, "extension_menu_entries", None)
+        entries = provider() if callable(provider) else []
+        with dpg.menu(label="Расширения"):
+            if not entries:
+                dpg.add_menu_item(label="(нет расширений)", enabled=False)
+                return
+            for entry in entries:
+                dpg.add_menu_item(
+                    label=str(entry.get("label", "")),
+                    callback=lambda _s, _a, cb=entry.get("callback"): self._on_extension_menu(cb),
+                )
+
+    def _on_extension_menu(self, callback: Any) -> None:
+        """Run one extension menu callback (isolated: errors do not kill the app)."""
+        try:
+            if callable(callback):
+                callback()
+        except Exception as exc:
+            self._show_notice("Расширение", f"Ошибка расширения: {exc}")
+
+    def _rebuild_menu_bar(self) -> None:
+        """Rebuild the menu bar (extension reload after settings, step 16)."""
+        if dpg.does_item_exist(self.MENU_BAR_TAG):
+            dpg.delete_item(self.MENU_BAR_TAG)
+        self._build_menu_bar()
 
     def _build_panels(self) -> None:
         with dpg.window(
@@ -335,10 +387,25 @@ class MailClientApp:
             self._feeds_view.set_slot_rects(self._slot_rects)
 
     def _create_feeds_view(self) -> None:
-        """Create the feed board and view bound to the main window."""
+        """Create the feed board and view bound to the main window.
+
+        Since step 16 the extension feeds (register_feed) join the
+        board as extra mailboxes served by their providers through the
+        routing store of the controller.
+        """
+        mailboxes = list(self._controller.config.mailboxes)
+        store: FeedStore | None = self._store
+        extra_feed_boxes = getattr(self._controller, "extension_feed_mailboxes", None)
+        if callable(extra_feed_boxes):
+            extras = extra_feed_boxes()
+            if extras:
+                proxy = self._controller.extension_feed_store()
+                if proxy is not None:
+                    store = proxy
+                mailboxes = list(mailboxes) + list(extras)
         self._feed_board = FeedBoard(
-            self._controller.config.mailboxes,
-            self._store,
+            mailboxes,
+            store,
             slots=self._slot_count,
         )
         self._feeds_view = FeedsView(
@@ -463,9 +530,15 @@ class MailClientApp:
         )
         model = StatsModel(self._controller.config.mailboxes, provider)
         exporter = getattr(self._controller, "export_stats_csv", None)
+        # step 16: extension exporters join CSV in the format combo
+        formats_provider = getattr(self._controller, "stats_export_formats", None)
+        exporters = formats_provider() if callable(formats_provider) else None
+        if not exporters:
+            exporters = None
         self._stats_window = StatsWindow(
             model,
             on_export=exporter if callable(exporter) else None,
+            exporters=exporters,
             rect=(rect.x, rect.y, rect.width, rect.height),
             on_status=lambda text: self.refresh_status_bar(notice=text),
         )
@@ -526,6 +599,30 @@ class MailClientApp:
             on_status=lambda text: self.refresh_status_bar(notice=text),
         )
         self._llm_window.show()
+
+    def _on_open_log(self) -> None:
+        """Open the journal window (step 15): recent MySQL log records."""
+        provider = getattr(self._controller, "dblog_recent", None)
+        if not callable(provider):
+            self._show_notice(
+                "Журнал",
+                "Журнал работы доступен с контроллером шага 15.",
+            )
+            return
+        rect = layout.dialog_rect(
+            *layout.screen_size(), width_ratio=0.66, height_ratio=0.72, min_w=680, min_h=460
+        )
+        actions = LogActions(
+            provider=provider,
+            status=self._controller.dblog_status_text,
+        )
+        model = LogModel(self._controller.config.mailboxes, actions)
+        self._log_window = LogWindow(
+            model,
+            rect=(rect.x, rect.y, rect.width, rect.height),
+            on_status=lambda text: self.refresh_status_bar(notice=text),
+        )
+        self._log_window.show()
 
     def _on_viewport_resize(self, width: int, height: int) -> None:
         self.apply_layout(width, height)
@@ -593,6 +690,10 @@ class MailClientApp:
         else:
             parts.append(f"писем: {total}")
         parts.append(f"до следующей выборки {next_s} с")
+        # step 15: short journal state in the status bar
+        dblog_text = getattr(self._controller, "dblog_status_text", None)
+        if callable(dblog_text):
+            parts.append(dblog_text())
         if self._status_notice:
             parts.append(self._status_notice)
         text = "  |  ".join(parts)
@@ -618,14 +719,20 @@ class MailClientApp:
 
     def open_settings(self) -> None:
         """Open the modal Settings dialog for all configuration sections."""
+        test_mysql = getattr(self._controller, "dblog_healthcheck_from_dict", None)
+        known_extensions = getattr(self._controller, "extension_names", None)
         self._settings_win = SettingsWindow(
             self._controller.config,
             on_save=self._on_settings_saved,
+            on_test_mysql=test_mysql if callable(test_mysql) else None,
+            known_extensions=known_extensions() if callable(known_extensions) else None,
         )
         self._settings_win.show()
 
     def _on_settings_saved(self, new_config: Config) -> None:
         self._controller.apply_settings(new_config)
+        # step 16: the extensions may have been (re)loaded -> rebuild the menu
+        self._rebuild_menu_bar()
         self._rebuild_feeds()
         self._after_data_change("Настройки сохранены")
 

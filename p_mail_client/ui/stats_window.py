@@ -173,23 +173,33 @@ def _avg_text(value: float) -> str:
 
 
 class StatsWindow:
-    """Modal DearPyGui dialog rendering one StatsModel."""
+    """Modal DearPyGui dialog rendering one StatsModel.
+
+    Since step 16 the window accepts ``exporters`` -- a list of
+    ``(format name, handler(path, mailbox, days))`` pairs. The first
+    one (CSV of the controller) is the default export format; every
+    extension exporter registered through the extension registry
+    joins it in the format combo.
+    """
 
     def __init__(
         self,
         model: StatsModel,
         *,
         on_export: Optional[StatsExport] = None,
+        exporters: Optional[Sequence[tuple[str, StatsExport]]] = None,
         rect: Optional[tuple[int, int, int, int]] = None,
         tag: str = STATS_WINDOW_TAG,
         on_status: Optional[Callable[[str], Any]] = None,
     ) -> None:
         self._model = model
         self._on_export = on_export
+        self._exporters = list(exporters) if exporters else []
         self._on_status = on_status
         self._tag = tag
         self._rect = rect
         self._export_dialog_tag = f"{tag}_file_dialog"
+        self._export_format_tag = f"{tag}_export_format"
 
     def show(self) -> None:
         """Build the window with fresh data and open it (modal)."""
@@ -349,9 +359,15 @@ class StatsWindow:
 
     def _build_buttons(self) -> None:
         with dpg.group(horizontal=True):
-            export_btn = dpg.add_button(
-                label="Экспорт CSV", callback=self._on_export_clicked
-            )
+            if self._exporters:
+                dpg.add_text("Формат:", color=theme.MUTED)
+                dpg.add_combo(
+                    items=[name for name, _handler in self._exporters],
+                    default_value=self._exporters[0][0],
+                    tag=self._export_format_tag,
+                    width=170,
+                )
+            export_btn = dpg.add_button(label="Экспорт CSV", callback=self._on_export_clicked)
             theme.bind(export_btn, theme.USE_BUTTON_THEME)
             close_btn = dpg.add_button(
                 label="Закрыть",
@@ -361,10 +377,23 @@ class StatsWindow:
             )
             theme.bind(close_btn, theme.NOT_USE_BUTTON_THEME)
 
+    def _current_export_handler(self) -> Optional[StatsExport]:
+        """Export handler of the selected format (step 16) or the CSV one."""
+        if not self._exporters:
+            return self._on_export
+        name = ""
+        if dpg.does_item_exist(self._export_format_tag):
+            name = str(dpg.get_value(self._export_format_tag) or "")
+        for format_name, handler in self._exporters:
+            if format_name == name:
+                return handler
+        return self._exporters[0][1]
+
     def _on_export_clicked(self) -> None:
-        if self._on_export is None:
+        handler = self._current_export_handler()
+        if handler is None:
             if self._on_status is not None:
-                self._on_status("экспорт CSV недоступен")
+                self._on_status("экспорт недоступен")
             return
         if dpg.does_item_exist(self._export_dialog_tag):
             dpg.delete_item(self._export_dialog_tag)
@@ -372,19 +401,19 @@ class StatsWindow:
             directory_selector=True,
             show=True,
             tag=self._export_dialog_tag,
-            callback=self._on_export_path,
+            callback=lambda sender, app_data: self._on_export_path(sender, app_data, handler),
             width=700,
             height=420,
         ):
-            dpg.add_file_extension(".csv", label="CSV-файлы")
+            dpg.add_file_extension(".csv", label="Файлы экспорта")
 
-    def _on_export_path(self, sender: Any, app_data: Any) -> None:
+    def _on_export_path(self, sender: Any, app_data: Any, handler: StatsExport) -> None:
         try:
-            result = self._on_export(app_data, self._model.mailbox, self._model.days)
-            notice = "статистика выгружена в CSV"
+            result = handler(app_data, self._model.mailbox, self._model.days)
+            notice = "статистика выгружена"
             if result is not None:
-                notice = f"CSV сохранён: {result}"
+                notice = f"выгрузка сохранена: {result}"
         except Exception as exc:
-            notice = f"ошибка экспорта CSV: {exc}"
+            notice = f"ошибка экспорта: {exc}"
         if self._on_status is not None:
             self._on_status(notice)

@@ -31,5 +31,19 @@
       "body": "Здравствуйте, {from_}.\n\nВаше сообщение \"{subject}\" от {date} получено и зарегистрировано.\n\nАвтоответ службы P_Mail_Client.",
       "use_llm": true
     }
-  ]
+  ],
+  "mysql_log": {
+    "enabled": false,
+    "host": "MES1",
+    "port": 3306,
+    "database": "coordinator",
+    "user": "xampp",
+    "password": "",
+    "table": "p_mail_client_log",
+    "connect_timeout_seconds": 5
+  },
+  "extensions": {
+    "directory": "extensions",
+    "enabled": {"dozor": true}
+  }
 }
