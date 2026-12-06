@@ -1,14 +1,23 @@
-"""Application wiring: controller connecting Config, MessageStore, POP3 and GUI."""
-
 from __future__ import annotations
 
+import threading
 import time
-from datetime import datetime
-from pathlib import Path
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional, Protocol
 
+from p_mail_client.cleaner import (
+    AutoCleanupScheduler,
+    CleanupReport,
+    cleanup_mailboxes,
+)
 from p_mail_client.config import Config, ConfigError, load_config, save_config
 from p_mail_client.net.pop3_client import Pop3Client, Pop3ClientError
+from p_mail_client.scheduler import (
+    FetchReport,
+    FetchScheduler,
+    fetch_mailboxes,
+)
+from p_mail_client.stats import StatsService, StatsSummary
 from p_mail_client.storage import DEFAULT_DB_PATH, MessageStore, StorageError
 from p_mail_client.ui.app import MailClientApp
 
@@ -32,6 +41,16 @@ class AppController:
         self._last_fetch_at: Optional[float] = None
         self._fetch_interval: int = config.fetch.interval_seconds
         self._cleanup_settings = config.cleanup
+        # step 9: background fetch scheduler and the report queue for the GUI
+        self._fetch_guard = threading.Lock()
+        self._scheduler: Optional[FetchScheduler] = None
+        self._ui_reports: "deque[FetchReport]" = deque()
+        # step 10: statistics over the local cache
+        self._stats = StatsService(store)
+        self._brief_stats_cache: tuple[float, str] = (0.0, "")
+        # step 11: manual and automatic cleanup
+        self._cleanup_guard = threading.Lock()
+        self._auto_cleanup: Optional[AutoCleanupScheduler] = None
 
     @property
     def config(self) -> Config:
@@ -87,6 +106,9 @@ class AppController:
         return datetime.fromtimestamp(latest).strftime("%H:%M:%S")
 
     def seconds_until_next_fetch(self) -> int:
+        """Seconds to the next scheduled fetch (scheduler-based since step 9)."""
+        if self._scheduler is not None and self._scheduler.is_running:
+            return self._scheduler.seconds_until_next()
         if self._last_fetch_at is None:
             return self._fetch_interval
         elapsed = max(0, int(time.time() - self._last_fetch_at))
@@ -104,41 +126,161 @@ class AppController:
         self._config = new_config
         self._fetch_interval = new_config.fetch.interval_seconds
         self._cleanup_settings = new_config.cleanup
+        # step 9: the new interval applies without restarting the scheduler
+        if self._scheduler is not None and self._scheduler.is_running:
+            self._scheduler.set_interval(self._fetch_interval)
+        # step 11: the auto cleanup picks up the new cleanup settings
+        if self._auto_cleanup is not None and self._auto_cleanup.is_running:
+            self._auto_cleanup.set_interval_hours(new_config.cleanup.interval_hours)
         return self._config
 
-    def refresh_now(self) -> str:
-        srv = self._config.server
-        fetched_total = 0
-        errors: list[str] = []
-        started = time.time()
+    # -- step 9: background fetch by interval -----------------------------------
 
+    def fetch_all_mailboxes(self) -> FetchReport:
+        """Run the fetch procedure over all mailboxes (new messages only).
+
+        The report is queued for the GUI (``drain_ui_reports``) as well,
+        so the background scheduler can deliver its results without
+        touching DearPyGui from the worker thread.
+        """
+        report = fetch_mailboxes(self._config, self._store)
+        self._last_fetch_at = report.started_at
+        self._ui_reports.append(report)
+        return report
+
+    def background_fetch(self) -> FetchReport:
+        """Scheduler callback: skip the tick when the previous fetch runs."""
+        if not self._fetch_guard.acquire(blocking=False):
+            return FetchReport(
+                started_at=time.time(), duration_s=0.0, skipped=True
+            )
+        try:
+            return self.fetch_all_mailboxes()
+        finally:
+            self._fetch_guard.release()
+
+    def start_background_fetch(self) -> None:
+        """Start the fetch scheduler with the configured interval."""
+        self.stop_background_fetch()
+        self._scheduler = FetchScheduler(
+            self._fetch_interval,
+            self.background_fetch,
+            fetch_on_startup=self._config.fetch.fetch_on_startup,
+        )
+        self._scheduler.start()
+
+    def stop_background_fetch(self) -> None:
+        """Stop the fetch scheduler (no-op when not running)."""
+        if self._scheduler is not None:
+            self._scheduler.stop()
+            self._scheduler = None
+
+    def drain_ui_reports(self) -> list[FetchReport]:
+        """Take all fetch/cleanup reports queued for the GUI since the last call."""
+        self._brief_stats_cache = (0.0, "")
+        reports = list(self._ui_reports)
+        self._ui_reports.clear()
+        return reports
+
+    # -- step 10: statistics -------------------------------------------------------
+
+    def stats_summary(self, mailbox: Optional[str], days: int) -> StatsSummary:
+        """One statistics summary (mailbox=None means all mailboxes)."""
+        return self._stats.summary(
+            [(mb.login, mb.title) for mb in self._config.mailboxes],
+            mailbox=mailbox,
+            days=days,
+        )
+
+    def export_stats_csv(self, path: object, mailbox: Optional[str], days: int):
+        """Export the summary table of one selection to a CSV file."""
+        summary = self.stats_summary(mailbox, days)
+        return self._stats.export_csv(path, summary)
+
+    def brief_stats_text(self) -> str:
+        """Short status bar summary: "писем: N, за день: M" (2 s cache)."""
+        now = time.time()
+        cached_at, cached_text = self._brief_stats_cache
+        if cached_text and now - cached_at < 2.0:
+            return cached_text
+        total = 0
+        today = 0
         for mb in self._config.mailboxes:
-            t0 = time.monotonic()
-            client = Pop3Client(srv.pop3_host, srv.pop3_port, timeout=srv.timeout_seconds)
             try:
-                client.login(mb.login, mb.password)
-                msgs = client.fetch_all()
-                self._store.upsert_messages(mb.login, msgs)
-                self._store.log_fetch(mb.login, started, time.monotonic() - t0, len(msgs))
-                fetched_total += len(msgs)
-            except (Pop3ClientError, StorageError) as exc:
-                errors.append(f"{mb.login}: {exc}")
-                try:
-                    self._store.log_fetch(
-                        mb.login, started, time.monotonic() - t0, 0, error=str(exc)
-                    )
-                except StorageError:
-                    pass
-            finally:
-                try:
-                    client.close()
-                except Exception:
-                    pass
+                total += len(self._store.get_messages(mb.login))
+                today += int(self._store.get_stats(mb.login, 1).get("total_count", 0))
+            except StorageError:
+                continue
+        text = f"писем: {total}, за день: {today}"
+        self._brief_stats_cache = (now, text)
+        return text
 
-        self._last_fetch_at = started
-        if errors:
-            return f"выборка с ошибками ({len(errors)})"
-        return f"обновлено писем: {fetched_total}"
+    def refresh_now(self) -> str:
+        """Manual refresh from the GUI: one guarded fetch pass right now."""
+        if not self._fetch_guard.acquire(blocking=False):
+            return "выборка уже выполняется — пропущено"
+        try:
+            return self.fetch_all_mailboxes().status_text()
+        finally:
+            self._fetch_guard.release()
+
+    # -- step 11: manual and automatic cleanup ----------------------------------
+
+    def run_cleanup(
+        self,
+        logins,
+        older_than_days: int,
+        keep_unread: bool,
+        dry_run: bool,
+    ) -> list[CleanupReport]:
+        """Clean the given mailboxes by age (dialog «Очистка», step 11)."""
+        return cleanup_mailboxes(
+            self._config,
+            self._store,
+            logins,
+            older_than_days,
+            keep_unread=keep_unread,
+            dry_run=dry_run,
+        )
+
+    def background_cleanup(self) -> None:
+        """Auto cleanup callback: all mailboxes with the configured rules."""
+        if not self._cleanup_guard.acquire(blocking=False):
+            return
+        try:
+            cs = self._cleanup_settings
+            reports = self.run_cleanup(
+                [mb.login for mb in self._config.mailboxes],
+                cs.older_than_days,
+                cs.keep_unread,
+                dry_run=False,
+            )
+            for report in reports:
+                self._ui_reports.append(report)
+        finally:
+            self._cleanup_guard.release()
+
+    def start_auto_cleanup(self) -> None:
+        """Start the auto cleanup scheduler (config.cleanup.auto)."""
+        self.stop_auto_cleanup()
+        if not self._cleanup_settings.auto:
+            return
+        self._auto_cleanup = AutoCleanupScheduler(
+            self._cleanup_settings.interval_hours,
+            self.background_cleanup,
+        )
+        self._auto_cleanup.start()
+
+    def stop_auto_cleanup(self) -> None:
+        """Stop the auto cleanup scheduler (no-op when not running)."""
+        if self._auto_cleanup is not None:
+            self._auto_cleanup.stop()
+            self._auto_cleanup = None
+
+    def close(self) -> None:
+        self.stop_background_fetch()
+        self.stop_auto_cleanup()
+        self._store.close()
 
     # -- step 8: message window & compose actions ------------------------------
 
@@ -236,9 +378,6 @@ class AppController:
             except StorageError:
                 pass
         return result
-
-    def close(self) -> None:
-        self._store.close()
 
 
 def _eml_path(path: object) -> Path:
