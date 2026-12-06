@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS messages (
     uid        TEXT    NOT NULL,
     subject    TEXT    NOT NULL DEFAULT '',
     from_      TEXT    NOT NULL DEFAULT '',
-    to_        TEXT    NOT NULL DEFAULT '',
+    to_       TEXT    NOT NULL DEFAULT '',
     date_ts    REAL,
     size       INTEGER NOT NULL DEFAULT 0,
     body       TEXT    NOT NULL DEFAULT '',
@@ -352,6 +352,27 @@ class MessageStore:
                     "DELETE FROM messages WHERE mailbox = ? AND uid = ?",
                     [(mb, u) for u in uid_list],
                 )
+            return cur.rowcount if cur.rowcount > 0 else 0
+
+    def set_classification(
+        self, mailbox: str, uid: str, category: str, severity: str = ""
+    ) -> int:
+        """Store the LLM classification (or a manual one) of one message.
+
+        ``category`` is one of the server categories (error / warning /
+        report / junk / unknown), ``severity`` the 1..5 number as text.
+        Only these two fields change: the read flag and the message
+        content stay as they are. Returns the number of updated rows.
+        """
+        mb = _norm_mailbox(mailbox)
+        key = str(uid).strip()
+        if not key:
+            raise StorageError("set_classification: uid must not be empty")
+        with self._cursor() as cur:
+            cur.execute(
+                "UPDATE messages SET category = ?, severity = ? WHERE mailbox = ? AND uid = ?",
+                (str(category), str(severity), mb, key),
+            )
             return cur.rowcount if cur.rowcount > 0 else 0
 
     def known_uids(self, mailbox: str) -> set[str]:
