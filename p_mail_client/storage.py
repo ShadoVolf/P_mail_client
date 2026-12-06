@@ -13,6 +13,7 @@ Schema (created on startup with CREATE TABLE IF NOT EXISTS):
   read flag (``is_read`` is preserved on re-fetch).
 - ``fetch_log`` -- one row per fetch attempt of a mailbox.
 - ``reply_log`` -- one row per sent reply (auto or manual).
+- ``cleanup_log`` -- one row per cleanup pass of a mailbox (step 11).
 
 Day boundaries in statistics are UTC calendar days. Messages without
 a parsable date (``date_ts IS NULL``) are stored and shown in feeds
@@ -81,6 +82,19 @@ CREATE TABLE IF NOT EXISTS reply_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_reply_log_mailbox ON reply_log (mailbox, sent_at);
+
+CREATE TABLE IF NOT EXISTS cleanup_log (
+    id         INTEGER PRIMARY KEY,
+    mailbox    TEXT    NOT NULL,
+    started_at REAL    NOT NULL,
+    deleted    INTEGER NOT NULL DEFAULT 0,
+    kept       INTEGER NOT NULL DEFAULT 0,
+    no_date    INTEGER NOT NULL DEFAULT 0,
+    dry_run    INTEGER NOT NULL DEFAULT 0,
+    error      TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_cleanup_log_mailbox ON cleanup_log (mailbox, started_at);
 """
 
 
@@ -340,6 +354,19 @@ class MessageStore:
                 )
             return cur.rowcount if cur.rowcount > 0 else 0
 
+    def known_uids(self, mailbox: str) -> set[str]:
+        """Uids of all cached messages of one mailbox (cheap uid-only scan).
+
+        The fetch procedure of step 9 (scheduler.py) uses it to download
+        only messages that are not in the cache yet.
+        """
+        mb = _norm_mailbox(mailbox)
+        with self._cursor() as cur:
+            cur.execute(
+                "SELECT uid FROM messages WHERE mailbox = ?", (mb,)
+            )
+            return {str(row["uid"]) for row in cur.fetchall()}
+
     # -- statistics ---------------------------------------------------
 
     def _window(self, days: int, now: Any) -> tuple[float, float, date]:
@@ -547,4 +574,53 @@ class MessageStore:
             rows = [dict(row) for row in cur.fetchall()]
         for row in rows:
             row["ok"] = bool(row["ok"])
+        return rows
+
+    # -- cleanup log (step 11) -----------------------------------------
+
+    def log_cleanup(
+        self,
+        mailbox: str,
+        started_at: Any,
+        deleted: int,
+        kept: int,
+        no_date: int,
+        dry_run: bool,
+        error: str = "",
+    ) -> int:
+        """Append one cleanup pass; returns its id."""
+        mb = _norm_mailbox(mailbox)
+        started = _to_ts(started_at)
+        if started is None:
+            started = time.time()
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO cleanup_log
+                    (mailbox, started_at, deleted, kept, no_date, dry_run, error)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mb,
+                    started,
+                    int(deleted),
+                    int(kept),
+                    int(no_date),
+                    int(bool(dry_run)),
+                    str(error),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def get_cleanup_log(self, mailbox: str, limit: int = 20) -> list[dict]:
+        """Recent cleanup passes of the mailbox, newest first."""
+        mb = _norm_mailbox(mailbox)
+        with self._cursor() as cur:
+            cur.execute(
+                "SELECT * FROM cleanup_log WHERE mailbox = ? ORDER BY id DESC LIMIT ?",
+                (mb, max(0, int(limit))),
+            )
+            rows = [dict(row) for row in cur.fetchall()]
+        for row in rows:
+            row["dry_run"] = bool(row["dry_run"])
         return rows

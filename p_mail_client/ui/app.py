@@ -9,16 +9,19 @@ controller; the GUI never imports poplib/smtplib/sqlite.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Optional, Protocol
 
 import dearpygui.dearpygui as dpg
 
 from p_mail_client.config import Config
 from p_mail_client.ui import layout, theme
+from p_mail_client.ui.cleanup_window import CleanupModel, CleanupWindow
 from p_mail_client.ui.compose_window import ComposeActions, ComposeModel, ComposeWindow
 from p_mail_client.ui.feeds import FeedBoard, FeedStore, FeedsView
 from p_mail_client.ui.message_view import MessageActions, MessageView, MessageWindow
 from p_mail_client.ui.settings_window import SettingsWindow
+from p_mail_client.ui.stats_window import StatsModel, StatsWindow
 
 
 class ClientController(Protocol):
@@ -86,6 +89,9 @@ class MailClientApp:
         self._last_layout: layout.MainLayout | None = None
         self._message_window: MessageWindow | None = None
         self._compose_window: ComposeWindow | None = None
+        self._stats_window: StatsWindow | None = None
+        self._cleanup_window: CleanupWindow | None = None
+        self._last_status_refresh = 0.0
 
     @property
     def controller(self) -> ClientController:
@@ -118,7 +124,13 @@ class MailClientApp:
         width: int = layout.DEFAULT_SCREEN_WIDTH,
         height: int = layout.DEFAULT_SCREEN_HEIGHT,
     ) -> None:
-        """Create DearPyGui context & viewport, build UI and enter main loop."""
+        """Create DearPyGui context & viewport, build UI and enter main loop.
+
+        The main loop is manual (render_dearpygui_frame) so the app can
+        poll the fetch scheduler report queue every frame and refresh
+        the status bar countdown without touching DearPyGui from the
+        scheduler thread (plan.md, risk section).
+        """
         dpg.create_context()
         try:
             dpg.create_viewport(
@@ -131,9 +143,53 @@ class MailClientApp:
             self.build_ui(width=width, height=height)
             dpg.setup_dearpygui()
             dpg.show_viewport()
-            dpg.start_dearpygui()
+            self._start_background_jobs()
+            while dpg.is_dearpygui_running():
+                dpg.render_dearpygui_frame()
+                self.poll_background_events()
+            self._stop_background_jobs()
         finally:
             dpg.destroy_context()
+
+    # -- Background jobs of step 9 (fetch scheduler) -------------------------
+
+    def _start_background_jobs(self) -> None:
+        """Start the background fetch and auto cleanup schedulers."""
+        starter = getattr(self._controller, "start_background_fetch", None)
+        if callable(starter):
+            starter()
+        auto_cleanup = getattr(self._controller, "start_auto_cleanup", None)
+        if callable(auto_cleanup):
+            auto_cleanup()
+
+    def _stop_background_jobs(self) -> None:
+        """Stop the background schedulers before shutdown."""
+        stoppers = (
+            "stop_background_fetch",
+            "stop_auto_cleanup",
+        )
+        for name in stoppers:
+            stopper = getattr(self._controller, name, None)
+            if callable(stopper):
+                stopper()
+
+    def poll_background_events(self) -> None:
+        """Fetch-report queue poll + 1 Hz status bar countdown refresh.
+
+        Called once per rendered frame from the main loop; safe to call
+        directly in tests (no-op without a running scheduler).
+        """
+        drain = getattr(self._controller, "drain_ui_reports", None)
+        if callable(drain):
+            reports = drain()
+            if reports:
+                notice = reports[-1].status_text()
+                self._after_data_change(notice)
+                return
+        now = time.monotonic()
+        if now - self._last_status_refresh >= 1.0:
+            self._last_status_refresh = now
+            self.refresh_status_bar()
 
     # -- UI construction -------------------------------------------------------
 
@@ -143,11 +199,11 @@ class MailClientApp:
             dpg.add_menu_item(label="Ящики", callback=self._on_toggle_mailboxes_panel)
             dpg.add_menu_item(
                 label="Очистка",
-                callback=lambda: self._show_notice("Очистка", "Диалог очистки ящиков будет подключён на шаге 11."),
+                callback=self._on_open_cleanup,
             )
             dpg.add_menu_item(
                 label="Статистика",
-                callback=lambda: self._show_notice("Статистика", "Окно статистики будет подключено на шаге 10."),
+                callback=self._on_open_stats,
             )
             dpg.add_menu_item(
                 label="LLM",
@@ -391,6 +447,56 @@ class MailClientApp:
         )
         return result
 
+    def _on_open_stats(self) -> None:
+        """Open the statistics window (step 10) for one mailbox or all."""
+        provider = getattr(self._controller, "stats_summary", None)
+        if not callable(provider):
+            self._show_notice(
+                "Статистика",
+                "Статистика доступна, когда хранилище подключено (контроллер шага 5+).",
+            )
+            return
+        rect = layout.dialog_rect(
+            *layout.screen_size(), width_ratio=0.7, height_ratio=0.82, min_w=760, min_h=560
+        )
+        model = StatsModel(self._controller.config.mailboxes, provider)
+        exporter = getattr(self._controller, "export_stats_csv", None)
+        self._stats_window = StatsWindow(
+            model,
+            on_export=exporter if callable(exporter) else None,
+            rect=(rect.x, rect.y, rect.width, rect.height),
+            on_status=lambda text: self.refresh_status_bar(notice=text),
+        )
+        self._stats_window.show()
+
+    def _on_open_cleanup(self) -> None:
+        """Open the cleanup dialog (step 11): manual and auto cleanup."""
+        runner = getattr(self._controller, "run_cleanup", None)
+        if not callable(runner):
+            self._show_notice(
+                "Очистка",
+                "Очистка доступна, когда хранилище подключено (контроллер шага 5+).",
+            )
+            return
+        rect = layout.dialog_rect(
+            *layout.screen_size(), width_ratio=0.5, height_ratio=0.62, min_w=520, min_h=420
+        )
+        cleanup_cfg = getattr(self._controller, "cleanup_settings", None)
+        days = getattr(cleanup_cfg, "older_than_days", 30) if cleanup_cfg is not None else 30
+        keep_unread = getattr(cleanup_cfg, "keep_unread", False) if cleanup_cfg is not None else False
+        model = CleanupModel(
+            self._controller.config.mailboxes,
+            runner,
+            older_than_days=days,
+            keep_unread=keep_unread,
+        )
+        self._cleanup_window = CleanupWindow(
+            model,
+            on_status=lambda text: self.refresh_status_bar(notice=text),
+            rect=(rect.x, rect.y, rect.width, rect.height),
+        )
+        self._cleanup_window.show()
+
     def _on_viewport_resize(self, width: int, height: int) -> None:
         self.apply_layout(width, height)
 
@@ -450,14 +556,19 @@ class MailClientApp:
         parts = [
             f"сервер {srv}",
             f"выборка {last_fetch}",
-            f"писем: {total}",
-            f"до следующей выборки {next_s} с",
         ]
+        brief = getattr(self._controller, "brief_stats_text", None)
+        if callable(brief):
+            parts.append(brief())
+        else:
+            parts.append(f"писем: {total}")
+        parts.append(f"до следующей выборки {next_s} с")
         if self._status_notice:
             parts.append(self._status_notice)
         text = "  |  ".join(parts)
         if dpg.does_item_exist(self.STATUS_TEXT_TAG):
             dpg.set_value(self.STATUS_TEXT_TAG, text)
+        self._last_status_refresh = time.monotonic()
 
     # -- Menu & control callbacks ----------------------------------------------
 
