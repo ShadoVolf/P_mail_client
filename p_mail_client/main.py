@@ -1,9 +1,13 @@
+"""Application wiring: controller connecting Config, MessageStore, POP3 and GUI."""
+
 from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Protocol
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
 
 from p_mail_client.cleaner import (
     AutoCleanupScheduler,
