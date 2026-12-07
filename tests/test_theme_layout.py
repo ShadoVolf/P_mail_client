@@ -257,3 +257,82 @@ def test_app_controller_create_and_live_settings(tmp_path: Path, dpg_context):
         assert ctrl.cleanup_settings.older_than_days == 7
     finally:
         ctrl.close()
+
+
+def test_bundled_fonts_and_setup_fonts(dpg_context):
+    root = Path(__file__).resolve().parent.parent
+    fonts_dir = root / "fonts"
+    assert (fonts_dir / "fonts.py").is_file()
+    assert (fonts_dir / "MonoCondensed.otf").is_file()
+    assert (fonts_dir / "ArialRegular.ttf").is_file()
+    assert (fonts_dir / "Roboto-Regular.ttf").is_file()
+
+    found = theme.find_cyrillic_font()
+    assert found is not None
+    assert found.parent == fonts_dir
+
+    font_tag = theme.setup_fonts()
+    assert font_tag == theme.DEFAULT_FONT_TAG
+    assert dpg.does_item_exist(theme.FONT_REGISTRY_TAG)
+    assert dpg.does_item_exist(theme.DEFAULT_FONT_TAG)
+
+
+def test_bundled_fonts_meipass_resolution(tmp_path: Path, monkeypatch):
+    meipass = tmp_path / "_internal"
+    bundled_fonts = meipass / "fonts"
+    bundled_fonts.mkdir(parents=True)
+    fake_font = bundled_fonts / "MonoCondensed.otf"
+    fake_font.write_bytes(b"OTTO")
+
+    monkeypatch.setattr(
+        "p_mail_client.ui.theme.sys",
+        type("FakeSys", (), {"_MEIPASS": str(meipass)}),
+        raising=False,
+    )
+    found = theme.find_cyrillic_font()
+    assert found == fake_font
+
+
+def test_fonts_module_setup_helpers(dpg_context):
+    from fonts.fonts import resolve_font_path, setup_fonts, setup_fonts_1
+
+    assert resolve_font_path("MonoCondensed").is_file()
+    assert resolve_font_path("ArialRegular").is_file()
+    assert resolve_font_path("Roboto-Regular").is_file()
+
+    f1 = setup_fonts(dpg, "MonoCondensed")
+    assert f1 is not None
+    f2 = setup_fonts_1(dpg, "ArialRegular")
+    assert f2 is not None
+
+
+def test_dpg1_cyrillic_remap_helper(monkeypatch):
+    calls: list[tuple] = []
+
+    class FakeDpg:
+        mvFontRangeHint_Default = 1
+        mvFontRangeHint_Cyrillic = 2
+
+        @staticmethod
+        def add_font_range_hint(hint):
+            calls.append(("hint", hint))
+
+        @staticmethod
+        def add_font_range(start, end):
+            calls.append(("range", start, end))
+
+        @staticmethod
+        def add_char_remap(src, dst):
+            calls.append(("remap", src, dst))
+
+    monkeypatch.setattr(theme, "dpg", FakeDpg)
+    theme._apply_cyrillic_remap_dpg1()
+
+    assert ("hint", 2) in calls
+    assert ("range", 0x0400, 0x04FF) in calls
+    assert ("remap", 0x00C0, 0x0410) in calls  # А
+    assert ("remap", 0x00DF, 0x042F) in calls  # Я
+    assert ("remap", 0x00E0, 0x0430) in calls  # а
+    assert ("remap", 0x00FF, 0x044F) in calls  # я
+    assert ("remap", 0x00A8, 0x0401) in calls  # Ё
+    assert ("remap", 0x00B8, 0x0451) in calls  # ё

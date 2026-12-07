@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -102,6 +103,12 @@ THEME_TAGS: tuple[str, ...] = (
 FONT_REGISTRY_TAG = "cyrillic_font_registry"
 DEFAULT_FONT_TAG = "cyrillic_default_font"
 
+_BUNDLED_FONT_FILES: tuple[str, ...] = (
+    "MonoCondensed.otf",
+    "ArialRegular.ttf",
+    "Roboto-Regular.ttf",
+)
+
 _FONT_CANDIDATES: tuple[str, ...] = (
     # Windows Cyrillic fonts
     "C:/Windows/Fonts/segoeui.ttf",
@@ -123,9 +130,29 @@ def role_color(role: str) -> RGBA:
     return ROLE_COLORS.get(str(role).lower().strip(), TEXT)
 
 
-def find_cyrillic_font(candidates: Iterable[str] = _FONT_CANDIDATES) -> Optional[Path]:
-    """Return the first existing TTF font file that supports Cyrillic."""
-    for path_str in candidates:
+def _bundled_font_candidates() -> list[str]:
+    """Return bundled font paths in fonts/ (repo root, cwd and PyInstaller _MEIPASS)."""
+    dirs: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        dirs.append(Path(meipass) / "fonts")
+    dirs.append(Path(__file__).resolve().parents[2] / "fonts")
+    dirs.append(Path.cwd() / "fonts")
+    result: list[str] = []
+    for base in dirs:
+        for name in _BUNDLED_FONT_FILES:
+            result.append(str(base / name))
+    return result
+
+
+def find_cyrillic_font(candidates: Optional[Iterable[str]] = None) -> Optional[Path]:
+    """Return the first existing font file that supports Cyrillic."""
+    search_list = (
+        list(candidates)
+        if candidates is not None
+        else [*_bundled_font_candidates(), *_FONT_CANDIDATES]
+    )
+    for path_str in search_list:
         p = Path(path_str)
         if p.is_file():
             return p
@@ -137,11 +164,37 @@ def _dpg_major_version() -> int:
         ver = importlib.metadata.version("dearpygui")
         return int(ver.split(".")[0])
     except Exception:
-        return 2
+        pass
+    try:
+        ver = str(dpg.get_dearpygui_version())
+        return int(ver.split(".")[0])
+    except Exception:
+        return 1
 
 
-def setup_fonts(size: int = 16, *, candidates: Iterable[str] = _FONT_CANDIDATES) -> Optional[str]:
-    """Register and bind a Cyrillic font if one is available on the system."""
+def _apply_cyrillic_remap_dpg1() -> None:
+    """Register Cyrillic ranges and cp1251 remap for DearPyGui 1.x (as in fonts/fonts.py)."""
+    big_let_start = 0x00C0
+    big_let_end = 0x00DF
+    remap_big_let = 0x0410
+    alph_len = big_let_end - big_let_start + 1
+
+    dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
+    dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic)
+    dpg.add_font_range(0x0400, 0x04FF)
+    dpg.add_font_range(0x2500, 0x257F)
+
+    biglet = remap_big_let
+    for code in range(big_let_start, big_let_end + 1):
+        dpg.add_char_remap(code, biglet)
+        dpg.add_char_remap(code + alph_len, biglet + alph_len)
+        biglet += 1
+    dpg.add_char_remap(0x00A8, 0x0401)
+    dpg.add_char_remap(0x00B8, 0x0451)
+
+
+def setup_fonts(size: int = 16, *, candidates: Optional[Iterable[str]] = None) -> Optional[str]:
+    """Register and bind a Cyrillic font (bundled fonts/ first, then system fonts)."""
     font_path = find_cyrillic_font(candidates)
     if font_path is None:
         return None
@@ -150,8 +203,7 @@ def setup_fonts(size: int = 16, *, candidates: Iterable[str] = _FONT_CANDIDATES)
     with dpg.font_registry(tag=FONT_REGISTRY_TAG):
         if _dpg_major_version() < 2:
             with dpg.font(str(font_path), size, tag=DEFAULT_FONT_TAG):
-                dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
-                dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic)
+                _apply_cyrillic_remap_dpg1()
         else:
             dpg.add_font(str(font_path), size, tag=DEFAULT_FONT_TAG)
     dpg.bind_font(DEFAULT_FONT_TAG)
