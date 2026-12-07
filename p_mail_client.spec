@@ -42,7 +42,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     # пример конфигурации едет внутрь сборки (дефолты первого запуска)
-    datas=[("config.example.json", ".")],
+    datas=[("config.example.json", "."), ("fonts", "fonts")],
     # mysql.connector грузит locales динамически -- собираем всё
     hiddenimports=collect_submodules("mysql.connector"),
     hookspath={},
