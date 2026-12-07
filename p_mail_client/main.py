@@ -10,6 +10,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+if __package__ in (None, ""):
+    # Файл запущен напрямую (``python p_mail_client/main.py`` или запуск
+    # из IDE): каталог скрипта попадает в sys.path вместо корня проекта,
+    # поэтому пакетные импорты ниже не находят ``p_mail_client``. Добавляем
+    # корень проекта в sys.path до пакетных импортов.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from p_mail_client.cleaner import (
     AutoCleanupScheduler,
     CleanupReport,
@@ -1046,3 +1053,7 @@ def main() -> int:
     finally:
         controller.close()
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
