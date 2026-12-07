@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import importlib.metadata
+import os
+import re
+import shutil
 import sys
+import tempfile
+import zlib
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -107,6 +112,7 @@ _BUNDLED_FONT_FILES: tuple[str, ...] = (
     "MonoCondensed.otf",
     "ArialRegular.ttf",
     "Roboto-Regular.ttf",
+    "Roboto/Roboto-Regular.ttf",
 )
 
 _FONT_CANDIDATES: tuple[str, ...] = (
@@ -159,21 +165,123 @@ def find_cyrillic_font(candidates: Optional[Iterable[str]] = None) -> Optional[P
     return None
 
 
-def _dpg_major_version() -> int:
+def _parse_version_tuple(raw: str) -> Optional[tuple[int, int]]:
+    match = re.match(r"^\s*(\d+)(?:\.(\d+))?", str(raw or ""))
+    if not match:
+        return None
+    major = int(match.group(1))
+    minor = int(match.group(2) or 0)
+    return (major, minor)
+
+
+def _dpg_version_tuple() -> tuple[int, int]:
     try:
-        ver = importlib.metadata.version("dearpygui")
-        return int(ver.split(".")[0])
+        parsed = _parse_version_tuple(importlib.metadata.version("dearpygui"))
+        if parsed is not None:
+            return parsed
     except Exception:
         pass
     try:
-        ver = str(dpg.get_dearpygui_version())
-        return int(ver.split(".")[0])
+        parsed = _parse_version_tuple(str(dpg.get_dearpygui_version()))
+        if parsed is not None:
+            return parsed
     except Exception:
-        return 1
+        pass
+    return (1, 0)
+
+
+def _dpg_major_version() -> int:
+    return _dpg_version_tuple()[0]
+
+
+def _dpg_needs_explicit_ranges() -> bool:
+    """True for DearPyGui 1.x and 2.0.x (automatic font ranges arrived in 2.1.0)."""
+    return _dpg_version_tuple() < (2, 1)
+
+
+def _windows_short_path(path: Path) -> Optional[str]:
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(1024)
+        res = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, len(buf))
+        if res and buf.value and buf.value.isascii():
+            return buf.value
+    except Exception:
+        pass
+    return None
+
+
+def _ascii_font_cache_dir() -> Path:
+    candidates: list[Path] = []
+    tmp = tempfile.gettempdir()
+    if tmp.isascii():
+        candidates.append(Path(tmp) / "p_mail_client_fonts")
+    if sys.platform == "win32":
+        sys_drive = os.environ.get("SystemDrive", "C:")
+        candidates.append(Path(f"{sys_drive}\\Temp") / "p_mail_client_fonts")
+        candidates.append(Path(f"{sys_drive}\\p_mail_client_fonts"))
+    else:
+        candidates.append(Path("/tmp/p_mail_client_fonts"))
+    for candidate in candidates:
+        if str(candidate).isascii():
+            return candidate
+    return Path("/tmp/p_mail_client_fonts")
+
+
+def _ascii_safe_font_path(font_path: Path) -> str:
+    """Return an ASCII-only path for C++ ImGui fopen() on Windows.
+
+    ImGui AddFontFromFileTTF passes UTF-8 strings to fopen(), which on Windows
+    uses the ANSI codepage and silently fails when the user profile or folder
+    name contains Cyrillic characters. Relative paths under cwd (like
+    fonts/MonoCondensed.otf in Font.py) or 8.3/ASCII cache copies avoid this.
+    """
+    try:
+        rel = os.path.relpath(font_path, Path.cwd())
+        if (
+            rel
+            and not rel.startswith("..")
+            and rel.isascii()
+            and Path(rel).is_file()
+        ):
+            return rel.replace("\\", "/")
+    except ValueError:
+        pass
+
+    raw = str(font_path)
+    if raw.isascii():
+        return raw
+
+    short = _windows_short_path(font_path)
+    if short is not None:
+        return short
+
+    cache_dir = _ascii_font_cache_dir()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    name = font_path.name
+    if not name.isascii():
+        digest = zlib.crc32(raw.encode("utf-8")) & 0xFFFFFFFF
+        suffix = font_path.suffix if font_path.suffix.isascii() else ".ttf"
+        name = f"font_{digest:08x}{suffix}"
+    dest = cache_dir / name
+    try:
+        src_stat = font_path.stat()
+        needs_copy = (
+            not dest.is_file()
+            or dest.stat().st_size != src_stat.st_size
+        )
+        if needs_copy:
+            shutil.copy2(font_path, dest)
+        return str(dest)
+    except OSError:
+        return raw
 
 
 def _apply_cyrillic_remap_dpg1() -> None:
-    """Register Cyrillic ranges and cp1251 remap for DearPyGui 1.x (as in fonts/fonts.py)."""
+    """Register Cyrillic ranges and cp1251 remap for DearPyGui < 2.1 (as in fonts/Font.py)."""
     big_let_start = 0x00C0
     big_let_end = 0x00DF
     remap_big_let = 0x0410
@@ -198,15 +306,22 @@ def setup_fonts(size: int = 16, *, candidates: Optional[Iterable[str]] = None) -
     font_path = find_cyrillic_font(candidates)
     if font_path is None:
         return None
+    safe_path = _ascii_safe_font_path(font_path)
     if dpg.does_item_exist(FONT_REGISTRY_TAG):
         dpg.delete_item(FONT_REGISTRY_TAG)
+    if dpg.does_item_exist(DEFAULT_FONT_TAG):
+        dpg.delete_item(DEFAULT_FONT_TAG)
+    needs_ranges = _dpg_needs_explicit_ranges()
     with dpg.font_registry(tag=FONT_REGISTRY_TAG):
-        if _dpg_major_version() < 2:
-            with dpg.font(str(font_path), size, tag=DEFAULT_FONT_TAG):
+        with dpg.font(safe_path, size, tag=DEFAULT_FONT_TAG) as font_handle:
+            if needs_ranges:
                 _apply_cyrillic_remap_dpg1()
-        else:
-            dpg.add_font(str(font_path), size, tag=DEFAULT_FONT_TAG)
-    dpg.bind_font(DEFAULT_FONT_TAG)
+        font_id = (
+            dpg.get_alias_id(DEFAULT_FONT_TAG)
+            if hasattr(dpg, "get_alias_id")
+            else 0
+        )
+        dpg.bind_font(font_id or font_handle or DEFAULT_FONT_TAG)
     return DEFAULT_FONT_TAG
 
 

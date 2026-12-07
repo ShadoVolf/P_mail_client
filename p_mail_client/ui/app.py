@@ -109,8 +109,9 @@ class MailClientApp:
         height: int = layout.DEFAULT_SCREEN_HEIGHT,
     ) -> layout.MainLayout:
         """Build themes, fonts, menu bar, panels and status bar in active dpg context."""
+        if not dpg.does_item_exist(theme.DEFAULT_FONT_TAG):
+            theme.setup_fonts()
         theme.setup_theme()
-        theme.setup_fonts()
 
         self._build_menu_bar()
         self._build_panels()
@@ -138,6 +139,7 @@ class MailClientApp:
         """
         dpg.create_context()
         try:
+            theme.setup_fonts()
             dpg.create_viewport(
                 title=title,
                 width=width,

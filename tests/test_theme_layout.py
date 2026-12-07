@@ -336,3 +336,64 @@ def test_dpg1_cyrillic_remap_helper(monkeypatch):
     assert ("remap", 0x00FF, 0x044F) in calls  # я
     assert ("remap", 0x00A8, 0x0401) in calls  # Ё
     assert ("remap", 0x00B8, 0x0451) in calls  # ё
+def test_dpg_needs_explicit_ranges_for_1x_and_20x(monkeypatch):
+    monkeypatch.setattr(theme.importlib.metadata, "version", lambda _pkg: "1.11.1")
+    assert theme._dpg_needs_explicit_ranges() is True
+
+    monkeypatch.setattr(theme.importlib.metadata, "version", lambda _pkg: "2.0.0")
+    assert theme._dpg_needs_explicit_ranges() is True
+
+    monkeypatch.setattr(theme.importlib.metadata, "version", lambda _pkg: "2.0.9")
+    assert theme._dpg_needs_explicit_ranges() is True
+
+    monkeypatch.setattr(theme.importlib.metadata, "version", lambda _pkg: "2.1.0")
+    assert theme._dpg_needs_explicit_ranges() is False
+
+    monkeypatch.setattr(theme.importlib.metadata, "version", lambda _pkg: "2.3.1")
+    assert theme._dpg_needs_explicit_ranges() is False
+
+
+def test_setup_fonts_applies_cyrillic_ranges_on_dpg_2_0(dpg_context, monkeypatch):
+    monkeypatch.setattr(theme.importlib.metadata, "version", lambda _pkg: "2.0.0")
+    called: list[str] = []
+    orig = theme._apply_cyrillic_remap_dpg1
+
+    def spy():
+        called.append("remap")
+        # DearPyGui 2.3.1 marks add_font_range_hint deprecated; call char_remap only
+        theme.dpg.add_char_remap(0x00A8, 0x0401)
+
+    monkeypatch.setattr(theme, "_apply_cyrillic_remap_dpg1", spy)
+    tag = theme.setup_fonts()
+    assert tag == theme.DEFAULT_FONT_TAG
+    assert called == ["remap"]
+    _ = orig
+
+
+def test_ascii_safe_font_path_handles_cyrillic_directories(tmp_path: Path, dpg_context):
+    root = Path(__file__).resolve().parent.parent
+    src_font = root / "fonts" / "MonoCondensed.otf"
+
+    cyr_dir = tmp_path / "кириллица" / "папка со шрифтами"
+    cyr_dir.mkdir(parents=True)
+    cyr_font = cyr_dir / "MonoCondensed.otf"
+    cyr_font.write_bytes(src_font.read_bytes())
+
+    safe = theme._ascii_safe_font_path(cyr_font)
+    assert safe.isascii()
+    assert Path(safe).is_file()
+    assert Path(safe).read_bytes() == src_font.read_bytes()
+
+    tag = theme.setup_fonts(candidates=[str(cyr_font)])
+    assert tag == theme.DEFAULT_FONT_TAG
+    assert dpg.does_item_exist(theme.DEFAULT_FONT_TAG)
+    cfg = dpg.get_item_configuration(theme.DEFAULT_FONT_TAG)
+    assert cfg["file"].isascii()
+
+
+def test_ascii_safe_font_path_prefers_relative_under_cwd(monkeypatch):
+    root = Path(__file__).resolve().parent.parent
+    src_font = root / "fonts" / "MonoCondensed.otf"
+    monkeypatch.chdir(root)
+    safe = theme._ascii_safe_font_path(src_font)
+    assert safe == "fonts/MonoCondensed.otf"
