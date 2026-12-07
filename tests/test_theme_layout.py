@@ -366,7 +366,7 @@ def test_setup_fonts_applies_cyrillic_ranges_on_dpg_2_0(dpg_context, monkeypatch
     monkeypatch.setattr(theme, "_apply_cyrillic_remap_dpg1", spy)
     tag = theme.setup_fonts()
     assert tag == theme.DEFAULT_FONT_TAG
-    assert called == ["remap"]
+    assert len(called) >= 1 and all(item == "remap" for item in called)
     _ = orig
 
 
@@ -397,3 +397,16 @@ def test_ascii_safe_font_path_prefers_relative_under_cwd(monkeypatch):
     monkeypatch.chdir(root)
     safe = theme._ascii_safe_font_path(src_font)
     assert safe == "fonts/MonoCondensed.otf"
+
+
+def test_modern_theme_font_hierarchy_and_cards(dpg_context):
+    font_tag = theme.setup_fonts()
+    assert font_tag == theme.DEFAULT_FONT_TAG
+    assert dpg.does_item_exist(theme.HEADER_FONT_TAG)
+    assert dpg.does_item_exist(theme.SMALL_FONT_TAG)
+
+    created = theme.setup_theme()
+    assert theme.CARD_THEME in created
+    assert theme.STATUS_BAR_THEME in created
+    assert dpg.does_item_exist(theme.CARD_THEME)
+    assert dpg.does_item_exist(theme.STATUS_BAR_THEME)

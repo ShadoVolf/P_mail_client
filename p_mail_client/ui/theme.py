@@ -1,4 +1,4 @@
-"""Dark theme, Cyrillic font loading and UI helpers (ported from _theme.py)."""
+"""Modern dark theme, Cyrillic font hierarchy and UI helpers."""
 
 from __future__ import annotations
 
@@ -16,44 +16,46 @@ import dearpygui.dearpygui as dpg
 
 RGBA = tuple[int, int, int, int]
 
-# -- Dark palette (Temperature_Measure style) ----------------------------------
+# -- Modern Obsidian / Slate Dark Palette --------------------------------------
 
-BG: RGBA = (20, 23, 28, 255)
-BG_CHILD: RGBA = (28, 32, 40, 255)
-BG_POPUP: RGBA = (32, 37, 46, 255)
-BG_INPUT: RGBA = (38, 44, 55, 255)
-BG_HEADER: RGBA = (44, 52, 66, 255)
-BORDER: RGBA = (58, 66, 82, 255)
+BG: RGBA = (13, 16, 23, 255)
+BG_CHILD: RGBA = (20, 25, 34, 255)
+BG_CARD: RGBA = (26, 32, 44, 255)
+BG_POPUP: RGBA = (23, 28, 39, 255)
+BG_INPUT: RGBA = (28, 35, 48, 255)
+BG_HEADER: RGBA = (34, 42, 58, 255)
+BORDER: RGBA = (46, 56, 74, 255)
 
-ACCENT: RGBA = (64, 150, 255, 255)
-ACCENT_HOVER: RGBA = (86, 166, 255, 255)
-ACCENT_ACTIVE: RGBA = (46, 126, 230, 255)
+ACCENT: RGBA = (59, 130, 246, 255)
+ACCENT_HOVER: RGBA = (96, 165, 250, 255)
+ACCENT_ACTIVE: RGBA = (37, 99, 235, 255)
 
-TEXT: RGBA = (232, 236, 242, 255)
-MUTED: RGBA = (146, 155, 170, 255)
+TEXT: RGBA = (238, 242, 248, 255)
+MUTED: RGBA = (142, 154, 176, 255)
 
-OK: RGBA = (72, 196, 120, 255)
-WARN: RGBA = (235, 185, 55, 255)
-BAD: RGBA = (224, 82, 82, 255)
+OK: RGBA = (52, 211, 153, 255)
+WARN: RGBA = (251, 191, 36, 255)
+BAD: RGBA = (248, 113, 113, 255)
 
-ROW_UNREAD: RGBA = (42, 54, 74, 255)
-ROW_ALT: RGBA = (24, 28, 35, 255)
+ROW_UNREAD: RGBA = (30, 44, 68, 255)
+ROW_ALT: RGBA = (17, 21, 30, 255)
 
-USE_BTN_BG: RGBA = (42, 122, 82, 255)
-USE_BTN_HOVER: RGBA = (52, 146, 98, 255)
-USE_BTN_ACTIVE: RGBA = (34, 102, 68, 255)
+USE_BTN_BG: RGBA = (22, 128, 88, 255)
+USE_BTN_HOVER: RGBA = (28, 154, 106, 255)
+USE_BTN_ACTIVE: RGBA = (18, 106, 72, 255)
 
-NOT_USE_BTN_BG: RGBA = (58, 64, 76, 255)
-NOT_USE_BTN_HOVER: RGBA = (74, 82, 96, 255)
-NOT_USE_BTN_ACTIVE: RGBA = (46, 52, 62, 255)
+NOT_USE_BTN_BG: RGBA = (42, 50, 66, 255)
+NOT_USE_BTN_HOVER: RGBA = (56, 66, 86, 255)
+NOT_USE_BTN_ACTIVE: RGBA = (33, 40, 54, 255)
 
-DANGER_BTN_BG: RGBA = (158, 52, 52, 255)
-DANGER_BTN_HOVER: RGBA = (188, 64, 64, 255)
-DANGER_BTN_ACTIVE: RGBA = (132, 42, 42, 255)
+DANGER_BTN_BG: RGBA = (175, 48, 56, 255)
+DANGER_BTN_HOVER: RGBA = (206, 62, 72, 255)
+DANGER_BTN_ACTIVE: RGBA = (145, 38, 46, 255)
 
 PALETTE: dict[str, RGBA] = {
     "BG": BG,
     "BG_CHILD": BG_CHILD,
+    "BG_CARD": BG_CARD,
     "BG_POPUP": BG_POPUP,
     "BG_INPUT": BG_INPUT,
     "BG_HEADER": BG_HEADER,
@@ -87,6 +89,14 @@ ROLE_COLORS: dict[str, RGBA] = {
     "custom": ACCENT,
 }
 
+ROLE_LABELS_RU: dict[str, str] = {
+    "errors": "ошибки",
+    "warnings": "предупреждения",
+    "stats": "статистика",
+    "inbox": "входящие",
+    "custom": "свой",
+}
+
 # -- Theme tags ----------------------------------------------------------------
 
 GLOBAL_THEME = "Global_dark_theme"
@@ -95,6 +105,8 @@ NOT_USE_BUTTON_THEME = "Not_Use_button_theme"
 ACCENT_BUTTON_THEME = "Accent_button_theme"
 DANGER_BUTTON_THEME = "Danger_button_theme"
 CHILD_WINDOW_THEME = "Child_window_theme"
+CARD_THEME = "Card_container_theme"
+STATUS_BAR_THEME = "Status_bar_theme"
 
 THEME_TAGS: tuple[str, ...] = (
     GLOBAL_THEME,
@@ -103,16 +115,27 @@ THEME_TAGS: tuple[str, ...] = (
     ACCENT_BUTTON_THEME,
     DANGER_BUTTON_THEME,
     CHILD_WINDOW_THEME,
+    CARD_THEME,
+    STATUS_BAR_THEME,
 )
 
 FONT_REGISTRY_TAG = "cyrillic_font_registry"
 DEFAULT_FONT_TAG = "cyrillic_default_font"
+HEADER_FONT_TAG = "cyrillic_header_font"
+SMALL_FONT_TAG = "cyrillic_small_font"
 
 _BUNDLED_FONT_FILES: tuple[str, ...] = (
-    "MonoCondensed.otf",
-    "ArialRegular.ttf",
     "Roboto-Regular.ttf",
     "Roboto/Roboto-Regular.ttf",
+    "ArialRegular.ttf",
+    "MonoCondensed.otf",
+)
+
+_BUNDLED_BOLD_FONT_FILES: tuple[str, ...] = (
+    "Roboto/Roboto-Bold.ttf",
+    "Roboto-Regular.ttf",
+    "ArialRegular.ttf",
+    "MonoCondensed.otf",
 )
 
 _FONT_CANDIDATES: tuple[str, ...] = (
@@ -136,7 +159,15 @@ def role_color(role: str) -> RGBA:
     return ROLE_COLORS.get(str(role).lower().strip(), TEXT)
 
 
-def _bundled_font_candidates() -> list[str]:
+def role_label(role: str) -> str:
+    """Return localized display label for a mailbox role."""
+    key = str(role).lower().strip()
+    return ROLE_LABELS_RU.get(key, key or "ящик")
+
+
+def _bundled_font_candidates(
+    files: tuple[str, ...] = _BUNDLED_FONT_FILES,
+) -> list[str]:
     """Return bundled font paths in fonts/ (repo root, cwd and PyInstaller _MEIPASS)."""
     dirs: list[Path] = []
     meipass = getattr(sys, "_MEIPASS", None)
@@ -146,7 +177,7 @@ def _bundled_font_candidates() -> list[str]:
     dirs.append(Path.cwd() / "fonts")
     result: list[str] = []
     for base in dirs:
-        for name in _BUNDLED_FONT_FILES:
+        for name in files:
             result.append(str(base / name))
     return result
 
@@ -232,13 +263,7 @@ def _ascii_font_cache_dir() -> Path:
 
 
 def _ascii_safe_font_path(font_path: Path) -> str:
-    """Return an ASCII-only path for C++ ImGui fopen() on Windows.
-
-    ImGui AddFontFromFileTTF passes UTF-8 strings to fopen(), which on Windows
-    uses the ANSI codepage and silently fails when the user profile or folder
-    name contains Cyrillic characters. Relative paths under cwd (like
-    fonts/MonoCondensed.otf in Font.py) or 8.3/ASCII cache copies avoid this.
-    """
+    """Return an ASCII-only path for C++ ImGui fopen() on Windows."""
     try:
         rel = os.path.relpath(font_path, Path.cwd())
         if (
@@ -301,21 +326,35 @@ def _apply_cyrillic_remap_dpg1() -> None:
     dpg.add_char_remap(0x00B8, 0x0451)
 
 
+def _register_font(safe_path: str, size: int, tag: str, needs_ranges: bool) -> Any:
+    with dpg.font(safe_path, size, tag=tag) as font_handle:
+        if needs_ranges:
+            _apply_cyrillic_remap_dpg1()
+    return font_handle
+
+
 def setup_fonts(size: int = 16, *, candidates: Optional[Iterable[str]] = None) -> Optional[str]:
-    """Register and bind a Cyrillic font (bundled fonts/ first, then system fonts)."""
+    """Register and bind primary, heading and compact Cyrillic fonts."""
     font_path = find_cyrillic_font(candidates)
     if font_path is None:
         return None
     safe_path = _ascii_safe_font_path(font_path)
-    if dpg.does_item_exist(FONT_REGISTRY_TAG):
-        dpg.delete_item(FONT_REGISTRY_TAG)
-    if dpg.does_item_exist(DEFAULT_FONT_TAG):
-        dpg.delete_item(DEFAULT_FONT_TAG)
+    bold_path = (
+        find_cyrillic_font([*_bundled_font_candidates(_BUNDLED_BOLD_FONT_FILES)])
+        if candidates is None
+        else font_path
+    )
+    safe_bold_path = _ascii_safe_font_path(bold_path) if bold_path is not None else safe_path
+
+    for tag in (FONT_REGISTRY_TAG, DEFAULT_FONT_TAG, HEADER_FONT_TAG, SMALL_FONT_TAG):
+        if dpg.does_item_exist(tag):
+            dpg.delete_item(tag)
+
     needs_ranges = _dpg_needs_explicit_ranges()
     with dpg.font_registry(tag=FONT_REGISTRY_TAG):
-        with dpg.font(safe_path, size, tag=DEFAULT_FONT_TAG) as font_handle:
-            if needs_ranges:
-                _apply_cyrillic_remap_dpg1()
+        font_handle = _register_font(safe_path, size, DEFAULT_FONT_TAG, needs_ranges)
+        _register_font(safe_bold_path, size + 3, HEADER_FONT_TAG, needs_ranges)
+        _register_font(safe_path, max(12, size - 2), SMALL_FONT_TAG, needs_ranges)
         font_id = (
             dpg.get_alias_id(DEFAULT_FONT_TAG)
             if hasattr(dpg, "get_alias_id")
@@ -323,6 +362,12 @@ def setup_fonts(size: int = 16, *, candidates: Optional[Iterable[str]] = None) -
         )
         dpg.bind_font(font_id or font_handle or DEFAULT_FONT_TAG)
     return DEFAULT_FONT_TAG
+
+
+def bind_font(item: int | str, font_tag: str = HEADER_FONT_TAG) -> None:
+    """Bind a registered font (heading/small) to an item when present."""
+    if dpg.does_item_exist(item) and dpg.does_item_exist(font_tag):
+        dpg.bind_item_font(item, font_tag)
 
 
 def _reset_theme(tag: str) -> None:
@@ -338,12 +383,12 @@ def _create_button_theme(tag: str, bg: RGBA, hover: RGBA, active: RGBA, text: RG
             dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, hover)
             dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, active)
             dpg.add_theme_color(dpg.mvThemeCol_Text, text)
-            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 5)
-            dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 8, 4)
+            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 6)
+            dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 10, 5)
 
 
 def setup_theme() -> tuple[str, ...]:
-    """Create global dark theme and named button/child themes in current dpg context."""
+    """Create global dark theme and named button/card themes in current dpg context."""
     _reset_theme(GLOBAL_THEME)
     with dpg.theme(tag=GLOBAL_THEME):
         with dpg.theme_component(dpg.mvAll):
@@ -356,7 +401,7 @@ def setup_theme() -> tuple[str, ...]:
             dpg.add_theme_color(dpg.mvThemeCol_TitleBgCollapsed, BG)
             dpg.add_theme_color(dpg.mvThemeCol_FrameBg, BG_INPUT)
             dpg.add_theme_color(dpg.mvThemeCol_FrameBgHovered, BG_HEADER)
-            dpg.add_theme_color(dpg.mvThemeCol_FrameBgActive, BG_HEADER)
+            dpg.add_theme_color(dpg.mvThemeCol_FrameBgActive, (42, 54, 76, 255))
             dpg.add_theme_color(dpg.mvThemeCol_Border, BORDER)
             dpg.add_theme_color(dpg.mvThemeCol_Text, TEXT)
             dpg.add_theme_color(dpg.mvThemeCol_TextDisabled, MUTED)
@@ -364,35 +409,45 @@ def setup_theme() -> tuple[str, ...]:
             dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, NOT_USE_BTN_HOVER)
             dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, NOT_USE_BTN_ACTIVE)
             dpg.add_theme_color(dpg.mvThemeCol_Header, BG_HEADER)
-            dpg.add_theme_color(dpg.mvThemeCol_HeaderHovered, ACCENT_ACTIVE)
-            dpg.add_theme_color(dpg.mvThemeCol_HeaderActive, ACCENT)
-            dpg.add_theme_color(dpg.mvThemeCol_Tab, BG_CHILD)
+            dpg.add_theme_color(dpg.mvThemeCol_HeaderHovered, (45, 72, 118, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_HeaderActive, ACCENT_ACTIVE)
+            dpg.add_theme_color(dpg.mvThemeCol_Tab, BG_CARD)
             dpg.add_theme_color(dpg.mvThemeCol_TabHovered, ACCENT_HOVER)
             dpg.add_theme_color(dpg.mvThemeCol_TabActive, ACCENT_ACTIVE)
             dpg.add_theme_color(dpg.mvThemeCol_CheckMark, ACCENT)
+            dpg.add_theme_color(dpg.mvThemeCol_SliderGrab, ACCENT)
+            dpg.add_theme_color(dpg.mvThemeCol_SliderGrabActive, ACCENT_HOVER)
             dpg.add_theme_color(dpg.mvThemeCol_Separator, BORDER)
             dpg.add_theme_color(dpg.mvThemeCol_ScrollbarBg, BG)
             dpg.add_theme_color(dpg.mvThemeCol_ScrollbarGrab, BORDER)
             dpg.add_theme_color(dpg.mvThemeCol_ScrollbarGrabHovered, MUTED)
+            dpg.add_theme_color(dpg.mvThemeCol_ScrollbarGrabActive, ACCENT)
             dpg.add_theme_color(dpg.mvThemeCol_TableHeaderBg, BG_HEADER)
             dpg.add_theme_color(dpg.mvThemeCol_TableBorderStrong, BORDER)
-            dpg.add_theme_color(dpg.mvThemeCol_TableBorderLight, (42, 48, 60, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_TableBorderLight, (34, 42, 56, 255))
             dpg.add_theme_color(dpg.mvThemeCol_TableRowBg, BG_CHILD)
             dpg.add_theme_color(dpg.mvThemeCol_TableRowBgAlt, ROW_ALT)
-
-            dpg.add_theme_style(dpg.mvStyleVar_WindowRounding, 6)
-            dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 6)
-            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 5)
-            dpg.add_theme_style(dpg.mvStyleVar_PopupRounding, 6)
-            dpg.add_theme_style(dpg.mvStyleVar_TabRounding, 5)
-            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 10, 8)
-            dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 8, 4)
-            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 8, 6)
+            if hasattr(dpg, "mvPlotCol_PlotBg"):
+                dpg.add_theme_color(dpg.mvPlotCol_PlotBg, BG, category=dpg.mvThemeCat_Plots)
+                dpg.add_theme_color(dpg.mvPlotCol_PlotBorder, BORDER, category=dpg.mvThemeCat_Plots)
+                dpg.add_theme_color(dpg.mvPlotCol_FrameBg, BG_CHILD, category=dpg.mvThemeCat_Plots)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowRounding, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 6)
+            dpg.add_theme_style(dpg.mvStyleVar_PopupRounding, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_TabRounding, 6)
+            dpg.add_theme_style(dpg.mvStyleVar_ScrollbarRounding, 6)
+            dpg.add_theme_style(dpg.mvStyleVar_GrabRounding, 6)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 14, 12)
+            dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 10, 6)
+            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 10, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_CellPadding, 8, 6)
+            dpg.add_theme_style(dpg.mvStyleVar_ScrollbarSize, 10)
             dpg.add_theme_style(dpg.mvStyleVar_WindowBorderSize, 1)
             dpg.add_theme_style(dpg.mvStyleVar_ChildBorderSize, 1)
 
     _create_button_theme(USE_BUTTON_THEME, USE_BTN_BG, USE_BTN_HOVER, USE_BTN_ACTIVE)
-    _create_button_theme(NOT_USE_BUTTON_THEME, NOT_USE_BTN_BG, NOT_USE_BTN_HOVER, NOT_USE_BTN_ACTIVE, MUTED)
+    _create_button_theme(NOT_USE_BUTTON_THEME, NOT_USE_BTN_BG, NOT_USE_BTN_HOVER, NOT_USE_BTN_ACTIVE, TEXT)
     _create_button_theme(ACCENT_BUTTON_THEME, ACCENT, ACCENT_HOVER, ACCENT_ACTIVE)
     _create_button_theme(DANGER_BUTTON_THEME, DANGER_BTN_BG, DANGER_BTN_HOVER, DANGER_BTN_ACTIVE)
 
@@ -401,8 +456,27 @@ def setup_theme() -> tuple[str, ...]:
         with dpg.theme_component(dpg.mvChildWindow):
             dpg.add_theme_color(dpg.mvThemeCol_ChildBg, BG_CHILD)
             dpg.add_theme_color(dpg.mvThemeCol_Border, BORDER)
-            dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 6)
+            dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 8)
             dpg.add_theme_style(dpg.mvStyleVar_ChildBorderSize, 1)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 12, 10)
+
+    _reset_theme(CARD_THEME)
+    with dpg.theme(tag=CARD_THEME):
+        with dpg.theme_component(dpg.mvChildWindow):
+            dpg.add_theme_color(dpg.mvThemeCol_ChildBg, BG_CARD)
+            dpg.add_theme_color(dpg.mvThemeCol_Border, BORDER)
+            dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_ChildBorderSize, 1)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 12, 10)
+            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 8, 6)
+
+    _reset_theme(STATUS_BAR_THEME)
+    with dpg.theme(tag=STATUS_BAR_THEME):
+        with dpg.theme_component(dpg.mvAll):
+            dpg.add_theme_color(dpg.mvThemeCol_WindowBg, BG_CHILD)
+            dpg.add_theme_color(dpg.mvThemeCol_Border, BORDER)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowRounding, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 14, 8)
 
     dpg.bind_theme(GLOBAL_THEME)
     return THEME_TAGS
@@ -420,6 +494,7 @@ def section(title: str, *, parent: int | str | None = None) -> int | str:
     if parent is not None:
         kwargs["parent"] = parent
     label_id = dpg.add_text(title, **kwargs)
+    bind_font(label_id, HEADER_FONT_TAG)
     sep_kwargs: dict[str, Any] = {}
     if parent is not None:
         sep_kwargs["parent"] = parent
@@ -455,8 +530,7 @@ def field(
     if parent is not None:
         group_kwargs["parent"] = parent
     with dpg.group(**group_kwargs) as row:
-        text_id = dpg.add_text(label)
-        # Keep label compact; DearPyGui aligns sibling items nicely with indent/width.
+        text_id = dpg.add_text(label, color=MUTED)
         _ = text_id
         with dpg.group(indent=label_width):
             widget_id = widget_factory(row)

@@ -144,6 +144,7 @@ class LlmWindow:
     def show(self) -> None:
         """Open (or rebuild) the LLM dialog."""
         import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
+        from p_mail_client.ui import theme
 
         if dpg.does_item_exist(self._tag):
             dpg.delete_item(self._tag)
@@ -157,83 +158,94 @@ class LlmWindow:
             width=w,
             height=h,
         ):
-            # -- connection test (healthcheck)
-            dpg.add_text("Подключение", color=self._heading_color(dpg))
-            with dpg.group(horizontal=True):
-                dpg.add_button(
-                    label="Проверить соединение",
-                    callback=lambda: self._on_healthcheck(),
-                )
-            dpg.add_text("", tag=self._tag_of("health"))
-
-            dpg.add_separator()
-
-            # -- mailbox analysis with progress
-            dpg.add_text("Анализ писем", color=self._heading_color(dpg))
-            if logins:
-                dpg.add_combo(
-                    label="Ящик",
-                    items=logins,
-                    default_value=logins[0],
-                    tag=self._tag_of("analyze_mailbox"),
-                    width=180,
-                )
-                dpg.add_combo(
-                    label="Режим",
-                    items=[MODE_ONLY_NEW_LABEL, MODE_ALL_LABEL],
-                    default_value=MODE_ONLY_NEW_LABEL,
-                    tag=self._tag_of("analyze_mode"),
-                    width=220,
-                )
-                dpg.add_button(
-                    label="Проанализировать ящик",
-                    callback=lambda: self._on_analyze(),
-                )
-                dpg.add_progress_bar(
-                    tag=self._tag_of("progress"), default_value=0.0, width=-1
-                )
-                dpg.add_text("", tag=self._tag_of("analyze_result"), wrap=w - 40)
-            else:
-                dpg.add_text("Нет настроенных ящиков.")
-
-            dpg.add_separator()
-
-            # -- manual reclassification of unknown messages
-            dpg.add_text("Реклассификация unknown", color=self._heading_color(dpg))
-            if logins:
-                dpg.add_combo(
-                    label="Ящик",
-                    items=logins,
-                    default_value=logins[0],
-                    tag=self._tag_of("unknown_mailbox"),
-                    width=180,
-                    callback=lambda _s, _a: self._refresh_unknown(),
-                )
-                dpg.add_combo(
-                    label="Письмо",
-                    items=[],
-                    tag=self._tag_of("unknown_message"),
-                    width=360,
-                )
-                dpg.add_combo(
-                    label="Категория",
-                    items=list(CATEGORY_CHOICES),
-                    default_value="error",
-                    tag=self._tag_of("unknown_category"),
-                    width=160,
-                )
+            with dpg.child_window(height=-48, border=False):
+                # -- connection test (healthcheck)
+                theme.section("Подключение к LLM")
                 with dpg.group(horizontal=True):
-                    dpg.add_button(
-                        label="Присвоить категорию",
-                        callback=lambda: self._on_reclassify(),
+                    hc_btn = dpg.add_button(
+                        label="Проверить соединение",
+                        callback=lambda: self._on_healthcheck(),
                     )
-                    dpg.add_button(
-                        label="Обновить список",
-                        callback=lambda: self._refresh_unknown(),
+                    theme.bind(hc_btn, theme.USE_BUTTON_THEME)
+                    dpg.add_text("", tag=self._tag_of("health"), color=theme.TEXT)
+
+                dpg.add_spacer(height=4)
+
+                # -- mailbox analysis with progress
+                theme.section("Анализ писем")
+                if logins:
+                    with dpg.group(horizontal=True):
+                        dpg.add_combo(
+                            label="Ящик",
+                            items=logins,
+                            default_value=logins[0],
+                            tag=self._tag_of("analyze_mailbox"),
+                            width=170,
+                        )
+                        dpg.add_combo(
+                            label="Режим",
+                            items=[MODE_ONLY_NEW_LABEL, MODE_ALL_LABEL],
+                            default_value=MODE_ONLY_NEW_LABEL,
+                            tag=self._tag_of("analyze_mode"),
+                            width=210,
+                        )
+                    analyze_btn = dpg.add_button(
+                        label="Проанализировать ящик",
+                        callback=lambda: self._on_analyze(),
                     )
-                dpg.add_text("", tag=self._tag_of("unknown_result"), wrap=w - 40)
+                    theme.bind(analyze_btn, theme.ACCENT_BUTTON_THEME)
+                    dpg.add_progress_bar(
+                        tag=self._tag_of("progress"), default_value=0.0, width=-1
+                    )
+                    dpg.add_text("", tag=self._tag_of("analyze_result"), wrap=w - 50)
+                else:
+                    theme.hint("Нет настроенных ящиков.")
+
+                dpg.add_spacer(height=4)
+
+                # -- manual reclassification of unknown messages
+                theme.section("Реклассификация unknown")
+                if logins:
+                    dpg.add_combo(
+                        label="Ящик",
+                        items=logins,
+                        default_value=logins[0],
+                        tag=self._tag_of("unknown_mailbox"),
+                        width=180,
+                        callback=lambda _s, _a: self._refresh_unknown(),
+                    )
+                    dpg.add_combo(
+                        label="Письмо",
+                        items=[],
+                        tag=self._tag_of("unknown_message"),
+                        width=360,
+                    )
+                    dpg.add_combo(
+                        label="Категория",
+                        items=list(CATEGORY_CHOICES),
+                        default_value="error",
+                        tag=self._tag_of("unknown_category"),
+                        width=160,
+                    )
+                    with dpg.group(horizontal=True):
+                        reclass_btn = dpg.add_button(
+                            label="Присвоить категорию",
+                            callback=lambda: self._on_reclassify(),
+                        )
+                        theme.bind(reclass_btn, theme.ACCENT_BUTTON_THEME)
+                        ref_btn = dpg.add_button(
+                            label="Обновить список",
+                            callback=lambda: self._refresh_unknown(),
+                        )
+                        theme.bind(ref_btn, theme.NOT_USE_BUTTON_THEME)
+                    dpg.add_text("", tag=self._tag_of("unknown_result"), wrap=w - 50)
             dpg.add_separator()
-            dpg.add_button(label="Закрыть", callback=lambda: self._close())
+            close_btn = dpg.add_button(
+                label="Закрыть",
+                width=110,
+                callback=lambda: self._close(),
+            )
+            theme.bind(close_btn, theme.NOT_USE_BUTTON_THEME)
 
         self._refresh_unknown()
 

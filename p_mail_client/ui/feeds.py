@@ -194,6 +194,13 @@ class FeedModel:
             mb.title or mb.login for mb in self._mailboxes
         )
 
+    @property
+    def role(self) -> str:
+        """Primary role of the feed (or custom for summary feeds)."""
+        if not self._mailboxes or self.is_summary:
+            return "custom"
+        return getattr(self._mailboxes[0], "role", "inbox")
+
     # -- filters and sorting ----------------------------------------
 
     @property
@@ -628,6 +635,8 @@ class FeedsView:
         return f"feeds_heading_{index}"
 
     def _build_feed(self, dpg, index: int, feed: FeedModel) -> None:
+        from p_mail_client.ui import theme
+
         x, y, w, h = self._slot_rects[index]
         with dpg.child_window(
             tag=self._feed_tag(index),
@@ -636,55 +645,66 @@ class FeedsView:
             width=w,
             height=h,
             border=True,
-        ):
+            no_scrollbar=True,
+        ) as card:
+            theme.bind(card, theme.CHILD_WINDOW_THEME)
             self._build_heading(dpg, index, feed)
             self._build_toolbar(dpg, index, feed)
+            dpg.add_separator()
             self._build_table(dpg, index, feed)
 
     def _build_heading(self, dpg, index: int, feed: FeedModel) -> None:
+        from p_mail_client.ui import theme
+
         title = feed.title or "(пустой слот)"
-        dpg.add_text(title, tag=self._heading_tag(index))
+        accent = theme.ACCENT if feed.is_summary else role_color(feed.role)
+        with dpg.group(horizontal=True):
+            dpg.add_text("●", color=accent)
+            heading_id = dpg.add_text(title, tag=self._heading_tag(index), color=theme.TEXT)
+            theme.bind_font(heading_id, theme.HEADER_FONT_TAG)
         self._update_heading(dpg, index, feed)
 
     def _update_heading(self, dpg, index: int, feed: FeedModel) -> None:
         title = feed.title or "(пустой слот)"
         if feed.unread_count:
-            title = f"{title}   [непрочитанных: {feed.unread_count}]"
+            title = f"{title}   •   непрочитано: {feed.unread_count}"
         dpg.set_value(self._heading_tag(index), title)
 
     def _build_toolbar(self, dpg, index: int, feed: FeedModel) -> None:
+        from p_mail_client.ui import theme
+
         tag_filter = f"feeds_filter_{index}"
-        dpg.add_input_text(
-            label="Поиск",
-            tag=tag_filter,
-            width=180,
-            callback=lambda sender, _app: self._apply_filter(index, dpg.get_value(sender)),
-        )
-        dpg.add_combo(
-            label="Период",
-            items=list(self.PERIOD_LABELS.values()),
-            default_value=self.PERIOD_LABELS[feed.period],
-            width=110,
-            callback=lambda sender, _app: self._apply_period(index, dpg.get_value(sender)),
-        )
-        dpg.add_combo(
-            label="Категория",
-            items=[self.CATEGORY_ALL_LABEL] + list(FEED_CATEGORIES),
-            default_value=feed.category_filter or self.CATEGORY_ALL_LABEL,
-            width=110,
-            callback=lambda sender, _app: self._apply_category(index, dpg.get_value(sender)),
-        )
-        dpg.add_combo(
-            label="Сортировка",
-            items=[self.COLUMN_LABELS[c] for c in SORT_COLUMNS],
-            default_value=self.COLUMN_LABELS[feed.sort_column],
-            width=120,
-            callback=lambda sender, _app: self._apply_sort(index, dpg.get_value(sender)),
-        )
-        dpg.add_button(
-            label="Обновить сейчас",
-            callback=lambda: self._refresh_now(),
-        )
+        with dpg.group(horizontal=True):
+            dpg.add_input_text(
+                hint="Поиск по теме, адресу, тексту...",
+                tag=tag_filter,
+                width=220,
+                callback=lambda sender, _app: self._apply_filter(index, dpg.get_value(sender)),
+            )
+            refresh_btn = dpg.add_button(
+                label="Обновить",
+                callback=lambda: self._refresh_now(),
+            )
+            theme.bind(refresh_btn, theme.ACCENT_BUTTON_THEME)
+        with dpg.group(horizontal=True):
+            dpg.add_combo(
+                items=list(self.PERIOD_LABELS.values()),
+                default_value=self.PERIOD_LABELS[feed.period],
+                width=108,
+                callback=lambda sender, _app: self._apply_period(index, dpg.get_value(sender)),
+            )
+            dpg.add_combo(
+                items=[self.CATEGORY_ALL_LABEL] + list(FEED_CATEGORIES),
+                default_value=feed.category_filter or self.CATEGORY_ALL_LABEL,
+                width=112,
+                callback=lambda sender, _app: self._apply_category(index, dpg.get_value(sender)),
+            )
+            dpg.add_combo(
+                items=[self.COLUMN_LABELS[c] for c in SORT_COLUMNS],
+                default_value=self.COLUMN_LABELS[feed.sort_column],
+                width=116,
+                callback=lambda sender, _app: self._apply_sort(index, dpg.get_value(sender)),
+            )
 
     def _refresh_now(self) -> None:
         if self._on_refresh is not None:
@@ -743,22 +763,45 @@ class FeedsView:
         columns.append("actions")
         # parent is passed explicitly: the table is (re)built from
         # refresh() too, outside of the child_window context manager.
+        fixed_widths = {
+            "read": 26,
+            "date": 116,
+            "mailbox": 100,
+            "category": 84,
+            "size": 62,
+            "actions": 112,
+        }
         with dpg.table(
             tag=table,
             parent=self._feed_tag(index),
             header_row=True,
-            borders_innerV=True,
+            row_background=True,
+            borders_innerH=True,
+            borders_innerV=False,
+            borders_outerH=True,
             resizable=True,
+            scrollY=True,
+            policy=dpg.mvTable_SizingStretchProp,
         ):
             for column in columns:
                 label = "Действия" if column == "actions" else self.COLUMN_LABELS[column]
-                dpg.add_table_column(label=label)
+                if column in fixed_widths:
+                    dpg.add_table_column(
+                        label=label,
+                        width_fixed=True,
+                        init_width_or_weight=fixed_widths[column],
+                    )
+                else:
+                    weight = 1.8 if column == "subject" else 1.1
+                    dpg.add_table_column(label=label, init_width_or_weight=weight)
         self._build_table_rows(dpg, index, feed)
 
     def _rebuild_table(self, dpg, index: int, feed: FeedModel) -> None:
         self._build_table(dpg, index, feed)
 
     def _build_table_rows(self, dpg, index: int, feed: FeedModel) -> None:
+        from p_mail_client.ui import theme
+
         table = self._table_tag(index)
         columns = ["read", "date", "from", "subject", "category", "size"]
         if feed.is_summary:
@@ -772,16 +815,19 @@ class FeedsView:
                     else:
                         dpg.add_text(text)
                 with dpg.table_cell():
-                    dpg.add_button(
-                        label="Открыть",
-                        callback=lambda _s, _a, row=row: self._open_row(row),
-                        small=True,
-                    )
-                    dpg.add_button(
-                        label="Del",
-                        callback=lambda _s, _a, row=row: self._confirm_delete(dpg, row),
-                        small=True,
-                    )
+                    with dpg.group(horizontal=True):
+                        open_btn = dpg.add_button(
+                            label="Открыть",
+                            callback=lambda _s, _a, row=row: self._open_row(row),
+                            small=True,
+                        )
+                        theme.bind(open_btn, theme.ACCENT_BUTTON_THEME)
+                        del_btn = dpg.add_button(
+                            label="Del",
+                            callback=lambda _s, _a, row=row: self._confirm_delete(dpg, row),
+                            small=True,
+                        )
+                        theme.bind(del_btn, theme.DANGER_BUTTON_THEME)
 
     # -- row actions (open, delete with confirmation) ------------------
 
@@ -812,23 +858,35 @@ class FeedsView:
         tag = "feeds_delete_confirm"
         if dpg.does_item_exist(tag):
             dpg.delete_item(tag)
+        from p_mail_client.ui import theme
+
         with dpg.window(
             tag=tag,
-            label="Подтверждение",
+            label="Подтверждение удаления",
             modal=True,
-            width=440,
-            height=140,
+            no_resize=True,
+            width=450,
+            height=155,
         ):
-            dpg.add_text(f"Удалить письмо \"{row.subject}\" ({row.mailbox}) на сервере?")
+            dpg.add_text(
+                f"Удалить письмо \"{row.subject}\" ({row.mailbox}) на сервере?",
+                wrap=415,
+            )
+            dpg.add_spacer(height=4)
+            dpg.add_separator()
             with dpg.group(horizontal=True):
-                dpg.add_button(
+                yes_btn = dpg.add_button(
                     label="Удалить",
+                    width=110,
                     callback=lambda _s, _a, tag=tag: self._delete_confirmed(dpg, row, tag),
                 )
-                dpg.add_button(
+                theme.bind(yes_btn, theme.DANGER_BUTTON_THEME)
+                no_btn = dpg.add_button(
                     label="Отмена",
+                    width=110,
                     callback=lambda _s, _a, tag=tag: dpg.configure_item(tag, show=False),
                 )
+                theme.bind(no_btn, theme.NOT_USE_BUTTON_THEME)
 
     def _delete_confirmed(self, dpg, row: FeedRow, tag: str) -> None:
         if self._on_delete is not None:

@@ -184,12 +184,14 @@ class CleanupWindow:
                 )
                 theme.bind(close_btn, theme.NOT_USE_BUTTON_THEME)
             dpg.add_separator()
-            dpg.add_text(
-                "Результаты появятся здесь после запуска.",
-                tag=self.RESULT_TAG,
-                color=theme.TEXT,
-                wrap=width - 60,
-            )
+            with dpg.child_window(height=-4, border=True) as res_box:
+                theme.bind(res_box, theme.CARD_THEME)
+                dpg.add_text(
+                    "Результаты появятся здесь после запуска.",
+                    tag=self.RESULT_TAG,
+                    color=theme.TEXT,
+                    wrap=width - 70,
+                )
 
     # -- internals --------------------------------------------------------
 

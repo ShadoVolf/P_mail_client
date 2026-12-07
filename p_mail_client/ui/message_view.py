@@ -186,6 +186,7 @@ class MessageWindow:
     def show(self, message: Mapping[str, Any]) -> None:
         """Open the window for one cached message."""
         import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
+        from p_mail_client.ui import theme
 
         self._message = message
         if dpg.does_item_exist(self._tag):
@@ -199,58 +200,79 @@ class MessageWindow:
             width=w,
             height=h,
         ):
+            # Keep header texts as direct children of message_window for layout & tests
             for label, value in format_headers(message):
-                dpg.add_text(f"{label}: {value}")
-            dpg.add_separator()
-            for line in wrap_text(str(message.get("body", "") or "")):
-                dpg.add_text(line)
-            dpg.add_separator()
+                if label == "Тема":
+                    subj_id = dpg.add_text(f"{label}: {value}", color=theme.TEXT, wrap=max(200, w - 40))
+                    theme.bind_font(subj_id, theme.HEADER_FONT_TAG)
+                else:
+                    dpg.add_text(f"{label}: {value}", color=theme.MUTED, wrap=max(200, w - 40))
+            dpg.add_spacer(height=4)
+            with dpg.child_window(height=-52, border=True) as body_box:
+                theme.bind(body_box, theme.CARD_THEME)
+                for line in wrap_text(str(message.get("body", "") or "")):
+                    dpg.add_text(line, color=theme.TEXT)
+            dpg.add_spacer(height=4)
             with dpg.group(horizontal=True):
-                dpg.add_button(
-                    label="Прочитано/непрочитано",
-                    callback=lambda: self._view.toggle_read(self._message),
-                )
-                dpg.add_button(
-                    label="Удалить на сервере",
-                    callback=lambda: self._confirm_delete(dpg),
-                )
-                dpg.add_button(
-                    label="Сохранить в .eml",
-                    callback=lambda: self._save_dialog(dpg),
-                )
-                dpg.add_button(
-                    label="Копировать текст",
-                    callback=lambda: self._view.copy(self._message),
-                )
-                dpg.add_button(
+                reply_btn = dpg.add_button(
                     label="Ответить",
                     callback=lambda: self._view.reply(self._message, self._sender),
                 )
+                theme.bind(reply_btn, theme.ACCENT_BUTTON_THEME)
+                toggle_btn = dpg.add_button(
+                    label="Прочитано/непрочитано",
+                    callback=lambda: self._view.toggle_read(self._message),
+                )
+                theme.bind(toggle_btn, theme.NOT_USE_BUTTON_THEME)
+                copy_btn = dpg.add_button(
+                    label="Копировать текст",
+                    callback=lambda: self._view.copy(self._message),
+                )
+                theme.bind(copy_btn, theme.NOT_USE_BUTTON_THEME)
+                save_btn = dpg.add_button(
+                    label="Сохранить в .eml",
+                    callback=lambda: self._save_dialog(dpg),
+                )
+                theme.bind(save_btn, theme.NOT_USE_BUTTON_THEME)
+                del_btn = dpg.add_button(
+                    label="Удалить на сервере",
+                    callback=lambda: self._confirm_delete(dpg),
+                )
+                theme.bind(del_btn, theme.DANGER_BUTTON_THEME)
 
     def _confirm_delete(self, dpg) -> None:
         """Ask for a confirmation before DELE; the view does the rest."""
+        from p_mail_client.ui import theme
+
         subject = str(self._message.get("subject", "") or "(без темы)")
         tag = f"{self._tag}_confirm"
         if dpg.does_item_exist(tag):
             dpg.delete_item(tag)
         with dpg.window(
             tag=tag,
-            label="Подтверждение",
+            label="Подтверждение удаления",
             modal=True,
+            no_resize=True,
             pos=(self._rect[0] + 60, self._rect[1] + 60),
-            width=420,
-            height=140,
+            width=440,
+            height=155,
         ):
-            dpg.add_text(f"Удалить письмо \"{subject}\" на сервере?")
+            dpg.add_text(f"Удалить письмо \"{subject}\" на сервере?", wrap=405)
+            dpg.add_spacer(height=4)
+            dpg.add_separator()
             with dpg.group(horizontal=True):
-                dpg.add_button(
+                yes_btn = dpg.add_button(
                     label="Удалить",
+                    width=110,
                     callback=lambda: self._delete_confirmed(dpg, tag),
                 )
-                dpg.add_button(
+                theme.bind(yes_btn, theme.DANGER_BUTTON_THEME)
+                no_btn = dpg.add_button(
                     label="Отмена",
+                    width=110,
                     callback=lambda: dpg.configure_item(tag, show=False),
                 )
+                theme.bind(no_btn, theme.NOT_USE_BUTTON_THEME)
 
     def _delete_confirmed(self, dpg, tag: str) -> None:
         self._view.delete(self._message)

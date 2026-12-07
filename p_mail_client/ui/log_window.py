@@ -191,7 +191,8 @@ class LogWindow:
             self._build_filters(dpg)
             theme.hint(self._model.heading_text(), tag=self._tag_of("heading"), wrap=w - 60)
             dpg.add_separator()
-            self._build_table(dpg)
+            with dpg.child_window(height=-48, border=False):
+                self._build_table(dpg)
             dpg.add_spacer(height=4)
             close_btn = dpg.add_button(label="Закрыть", callback=lambda: self._close())
             theme.bind(close_btn, theme.NOT_USE_BUTTON_THEME)
@@ -240,9 +241,12 @@ class LogWindow:
         with dpg.table(
             tag=table,
             header_row=True,
+            row_background=True,
+            borders_innerH=True,
             policy=dpg.mvTable_SizingStretchProp,
             resizable=True,
             borders_outerH=True,
+            scrollY=True,
         ):
             for header in TABLE_HEADERS:
                 dpg.add_table_column(label=header)

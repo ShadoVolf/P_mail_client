@@ -134,11 +134,12 @@ class SettingsWindow:
                     callback=self._handle_save,
                 )
                 theme.bind(save_btn, theme.ACCENT_BUTTON_THEME)
-                dpg.add_button(
+                cancel_btn = dpg.add_button(
                     label="Отмена",
                     width=110,
                     callback=lambda: self.close(),
                 )
+                theme.bind(cancel_btn, theme.NOT_USE_BUTTON_THEME)
 
         return self._tag
 
@@ -217,9 +218,10 @@ class SettingsWindow:
         for idx, mb in enumerate(self._mailboxes_data):
             with dpg.child_window(
                 parent=self._mailboxes_container,
-                height=148,
+                height=196,
                 border=True,
-            ):
+            ) as card:
+                theme.bind(card, theme.CARD_THEME)
                 with dpg.group(horizontal=True):
                     dpg.add_text(f"Ящик #{idx + 1}", color=theme.role_color(mb.get("role", "inbox")))
                     del_btn = dpg.add_button(

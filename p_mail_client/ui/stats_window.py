@@ -217,14 +217,17 @@ class StatsWindow:
             pos=self._window_pos(width, height),
         ):
             self._build_controls()
+            dpg.add_spacer(height=2)
+            self._build_kpi_cards(summary, width)
             theme.hint(self._model.totals_text(), wrap=width - 60)
             dpg.add_separator()
-            self._build_summary_table(summary)
+            with dpg.child_window(height=-52, border=False):
+                self._build_summary_table(summary)
+                dpg.add_spacer(height=4)
+                self._build_plots(summary)
+                dpg.add_spacer(height=4)
+                self._build_tops(summary)
             dpg.add_separator()
-            self._build_plots(summary)
-            dpg.add_separator()
-            self._build_tops(summary)
-            dpg.add_spacer(height=6)
             self._build_buttons()
 
     # -- internals --------------------------------------------------------
@@ -243,6 +246,28 @@ class StatsWindow:
             return self._rect[0], self._rect[1]
         screen_w, screen_h = layout.screen_size()
         return max(0, (screen_w - width) // 2), max(0, (screen_h - height) // 2)
+
+    def _build_kpi_cards(self, summary: StatsSummary, width: int) -> None:
+        card_w = max(130, (width - 76) // 4)
+        cards = [
+            ("Всего писем", str(summary.total_count), theme.ACCENT),
+            ("Непрочитанных", str(summary.unread), theme.WARN if summary.unread else theme.OK),
+            ("Общий объём", _bytes_text(summary.total_bytes), theme.TEXT),
+            ("В среднем / день", f"{summary.avg_per_day_count:.1f}", theme.TEXT),
+        ]
+        with dpg.group(horizontal=True):
+            for label, value, color in cards:
+                with dpg.child_window(
+                    width=card_w,
+                    height=60,
+                    border=True,
+                    no_scrollbar=True,
+                ) as card:
+                    theme.bind(card, theme.CARD_THEME)
+                    lbl_id = dpg.add_text(label, color=theme.MUTED)
+                    theme.bind_font(lbl_id, theme.SMALL_FONT_TAG)
+                    val_id = dpg.add_text(value, color=color)
+                    theme.bind_font(val_id, theme.HEADER_FONT_TAG)
 
     def _build_controls(self) -> None:
         with dpg.group(horizontal=True):

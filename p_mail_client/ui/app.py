@@ -269,15 +269,16 @@ class MailClientApp:
 
     def _build_panels(self) -> None:
         with dpg.window(
-            label="Ящики",
+            label="Почтовые ящики",
             tag=self.LEFT_WIN_TAG,
             no_close=True,
             no_collapse=True,
             no_move=True,
             no_resize=True,
         ):
-            theme.hint("Роль, непрочитанные и показ в лентах")
+            theme.hint("Роль, непрочитанные и видимость в лентах")
             dpg.add_separator()
+            dpg.add_spacer(height=2)
             dpg.add_group(tag=self.LEFT_LIST_TAG)
 
         with dpg.window(
@@ -287,6 +288,7 @@ class MailClientApp:
             no_collapse=True,
             no_move=True,
             no_resize=True,
+            no_scrollbar=True,
         ):
             if self._store is not None:
                 self._build_feeds_toolbar()
@@ -306,7 +308,8 @@ class MailClientApp:
             no_move=True,
             no_resize=True,
             no_scrollbar=True,
-        ):
+        ) as status_win:
+            theme.bind(status_win, theme.STATUS_BAR_THEME)
             dpg.add_text("", tag=self.STATUS_TEXT_TAG, color=theme.TEXT)
 
     # -- Layout & Resize -------------------------------------------------------
@@ -337,21 +340,38 @@ class MailClientApp:
     # -- Feeds area (step 7 bound to the main window) --------------------------
 
     def _build_feeds_toolbar(self) -> None:
-        """Slot switch (1, 2 or 4 feeds) on the feeds area toolbar."""
-        with dpg.group(horizontal=True, tag=self.FEEDS_TOOLBAR_TAG):
-            dpg.add_text("Лент на экране:", color=theme.MUTED)
-            for count in layout.SUPPORTED_FEED_COUNTS:
-                btn_id = dpg.add_button(
-                    label=str(count),
-                    width=44,
-                    callback=lambda _s, _a, c=count: self._set_slot_count(c),
-                )
-                theme.bind(
-                    btn_id,
-                    theme.USE_BUTTON_THEME
-                    if count == self._slot_count
-                    else theme.NOT_USE_BUTTON_THEME,
-                )
+        """Slot switch (1, 2 or 4 feeds) and quick actions on the feeds toolbar."""
+        with dpg.group(horizontal=True):
+            with dpg.group(horizontal=True, tag=self.FEEDS_TOOLBAR_TAG):
+                dpg.add_text("Лент на экране:", color=theme.MUTED)
+                for count in layout.SUPPORTED_FEED_COUNTS:
+                    btn_id = dpg.add_button(
+                        label=str(count),
+                        width=42,
+                        callback=lambda _s, _a, c=count: self._set_slot_count(c),
+                    )
+                    theme.bind(
+                        btn_id,
+                        theme.ACCENT_BUTTON_THEME
+                        if count == self._slot_count
+                        else theme.NOT_USE_BUTTON_THEME,
+                    )
+            dpg.add_spacer(width=12)
+            refresh_btn = dpg.add_button(
+                label="Обновить все",
+                callback=self._on_refresh_clicked,
+            )
+            theme.bind(refresh_btn, theme.USE_BUTTON_THEME)
+            stats_btn = dpg.add_button(
+                label="Статистика",
+                callback=self._on_open_stats,
+            )
+            theme.bind(stats_btn, theme.NOT_USE_BUTTON_THEME)
+            settings_btn = dpg.add_button(
+                label="Настройки",
+                callback=self.open_settings,
+            )
+            theme.bind(settings_btn, theme.NOT_USE_BUTTON_THEME)
 
     def _set_slot_count(self, count: int) -> None:
         """Switch the number of visible feed slots and rebuild the feeds."""
@@ -363,7 +383,7 @@ class MailClientApp:
                 label = dpg.get_item_label(btn)
                 theme.bind(
                     btn,
-                    theme.USE_BUTTON_THEME
+                    theme.ACCENT_BUTTON_THEME
                     if label == str(count)
                     else theme.NOT_USE_BUTTON_THEME,
                 )
@@ -374,12 +394,12 @@ class MailClientApp:
         if self._store is None:
             return
         area = ml.feeds_area
-        toolbar_h = 40 if dpg.does_item_exist(self.FEEDS_TOOLBAR_TAG) else 8
+        toolbar_h = 48 if dpg.does_item_exist(self.FEEDS_TOOLBAR_TAG) else 10
         inner = layout.Rect(
-            x=8,
+            x=10,
             y=toolbar_h,
-            width=max(80, area.width - 16),
-            height=max(80, area.height - toolbar_h - 8),
+            width=max(80, area.width - 20),
+            height=max(80, area.height - toolbar_h - 10),
         )
         rects = layout.feed_layout(inner, count=self._slot_count)
         self._slot_rects = [(r.x, r.y, r.width, r.height) for r in rects]
@@ -653,15 +673,26 @@ class MailClientApp:
             role_col = theme.role_color(mb.role)
             with dpg.child_window(
                 parent=self.LEFT_LIST_TAG,
-                height=68,
+                height=92,
                 border=True,
-            ):
+                no_scrollbar=True,
+            ) as card:
+                theme.bind(card, theme.CARD_THEME)
                 with dpg.group(horizontal=True):
-                    dpg.add_text(mb.title or mb.login, color=role_col)
-                    dpg.add_text(f"({mb.role})", color=theme.MUTED)
+                    dpg.add_text("●", color=role_col)
+                    title_id = dpg.add_text(mb.title or mb.login, color=theme.TEXT)
+                    theme.bind_font(title_id, theme.HEADER_FONT_TAG)
+                with dpg.group(horizontal=True):
+                    login_id = dpg.add_text(mb.login, color=theme.MUTED)
+                    theme.bind_font(login_id, theme.SMALL_FONT_TAG)
+                    role_id = dpg.add_text(f"[{theme.role_label(mb.role)}]", color=role_col)
+                    theme.bind_font(role_id, theme.SMALL_FONT_TAG)
                 with dpg.group(horizontal=True):
                     unread_color = theme.WARN if unread > 0 else theme.MUTED
-                    dpg.add_text(f"непрочитанных: {unread}", color=unread_color)
+                    unread_text = (
+                        f"Непрочитано: {unread}" if unread > 0 else "Все прочитаны"
+                    )
+                    dpg.add_text(unread_text, color=unread_color)
                     btn_label = "В лентах" if mb.in_feeds else "Скрыт"
                     btn_id = dpg.add_button(
                         label=btn_label,
@@ -672,6 +703,7 @@ class MailClientApp:
                         btn_id,
                         theme.USE_BUTTON_THEME if mb.in_feeds else theme.NOT_USE_BUTTON_THEME,
                     )
+            dpg.add_spacer(parent=self.LEFT_LIST_TAG, height=2)
 
     def refresh_status_bar(self, notice: str | None = None) -> None:
         """Update status bar text with server, last fetch, message count, countdown."""
@@ -752,11 +784,12 @@ class MailClientApp:
         ):
             dpg.add_text(text, wrap=390)
             dpg.add_separator()
-            dpg.add_button(
+            close_btn = dpg.add_button(
                 label="Закрыть",
                 width=110,
                 callback=lambda: dpg.delete_item(self.NOTICE_POPUP_TAG)
                 if dpg.does_item_exist(self.NOTICE_POPUP_TAG)
                 else None,
             )
+            theme.bind(close_btn, theme.NOT_USE_BUTTON_THEME)
         layout.center_on_screen(self.NOTICE_POPUP_TAG, 420, 150)

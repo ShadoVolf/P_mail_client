@@ -136,6 +136,7 @@ class ComposeWindow:
     def show(self, draft: ComposeDraft) -> None:
         """Open the dialog prefilled with the given draft."""
         import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
+        from p_mail_client.ui import theme
 
         self._draft = draft
         if dpg.does_item_exist(self._tag):
@@ -150,33 +151,48 @@ class ComposeWindow:
             height=h,
             no_close=False,
         ):
+            theme.section("Параметры письма")
             dpg.add_combo(
                 label="От",
                 items=self._senders or [draft.sender],
                 default_value=draft.sender or (self._senders[0] if self._senders else ""),
+                width=280,
                 tag=f"{self._tag}_from",
             )
             dpg.add_input_text(
                 label="Кому",
                 default_value=draft.recipient,
+                width=-70,
                 tag=f"{self._tag}_to",
             )
             dpg.add_input_text(
                 label="Тема",
                 default_value=draft.subject,
-                width=-1,
+                width=-70,
                 tag=f"{self._tag}_subject",
             )
+            dpg.add_spacer(height=2)
             dpg.add_input_text(
-                label="Текст",
                 default_value=draft.body,
                 multiline=True,
-                height=-80,
+                height=-76,
                 width=-1,
                 tag=f"{self._tag}_body",
             )
-            dpg.add_button(label="Отправить", callback=self._on_send)
-            dpg.add_text("", tag=f"{self._tag}_error")
+            dpg.add_text("", tag=f"{self._tag}_error", color=theme.BAD)
+            with dpg.group(horizontal=True):
+                send_btn = dpg.add_button(
+                    label="Отправить",
+                    width=130,
+                    callback=self._on_send,
+                )
+                theme.bind(send_btn, theme.ACCENT_BUTTON_THEME)
+                cancel_btn = dpg.add_button(
+                    label="Отмена",
+                    width=100,
+                    callback=lambda: dpg.configure_item(self._tag, show=False),
+                )
+                theme.bind(cancel_btn, theme.NOT_USE_BUTTON_THEME)
 
     def _on_send(self) -> None:
         import dearpygui.dearpygui as dpg  # lazy

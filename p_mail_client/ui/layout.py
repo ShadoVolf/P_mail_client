@@ -82,11 +82,11 @@ def compute_main_layout(
     width: int,
     height: int,
     *,
-    menu_height: int = 26,
-    status_height: int = 34,
-    padding: int = 8,
-    gap: int = 8,
-    left_ratio: float = 0.26,
+    menu_height: int = 30,
+    status_height: int = 38,
+    padding: int = 12,
+    gap: int = 10,
+    left_ratio: float = 0.25,
 ) -> MainLayout:
     """Compute non-overlapping main UI rectangles inside (0, 0, width, height)."""
     w = max(480, int(width))
