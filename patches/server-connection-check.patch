@@ -1,0 +1,116 @@
+diff --git a/p_mail_client/main.py b/p_mail_client/main.py
+index c6e0f51..4bf9690 100644
+--- a/p_mail_client/main.py
++++ b/p_mail_client/main.py
+@@ -729,6 +729,12 @@ class AppController:
+         except DbLogError as exc:
+             return f"ошибка: {exc}"
+ 
++    def server_healthcheck_from_dict(self, data: dict) -> str:
++        """POP3/SMTP availability test from settings-window form values."""
++        from p_mail_client.net.healthcheck import server_healthcheck_from_dict as _check
++
++        return _check(data)
++
+     # -- step 16: extension mechanism -------------------------------------
+ 
+     def _on_extension_error(self, text: str) -> None:
+diff --git a/p_mail_client/ui/app.py b/p_mail_client/ui/app.py
+index 661795e..8d8f0b2 100644
+--- a/p_mail_client/ui/app.py
++++ b/p_mail_client/ui/app.py
+@@ -754,11 +754,13 @@ class MailClientApp:
+     def open_settings(self) -> None:
+         """Open the modal Settings dialog for all configuration sections."""
+         test_mysql = getattr(self._controller, "dblog_healthcheck_from_dict", None)
++        test_server = getattr(self._controller, "server_healthcheck_from_dict", None)
+         known_extensions = getattr(self._controller, "extension_names", None)
+         self._settings_win = SettingsWindow(
+             self._controller.config,
+             on_save=self._on_settings_saved,
+             on_test_mysql=test_mysql if callable(test_mysql) else None,
++            on_test_server=test_server if callable(test_server) else None,
+             known_extensions=known_extensions() if callable(known_extensions) else None,
+         )
+         self._settings_win.show()
+diff --git a/p_mail_client/ui/settings_window.py b/p_mail_client/ui/settings_window.py
+index 9d3e2a3..27d0fb4 100644
+--- a/p_mail_client/ui/settings_window.py
++++ b/p_mail_client/ui/settings_window.py
+@@ -54,15 +54,18 @@ class SettingsWindow:
+         on_save: Callable[[Config], None],
+         *,
+         on_test_mysql: Optional[Callable[[dict[str, Any]], str]] = None,
++        on_test_server: Optional[Callable[[dict[str, Any]], str]] = None,
+         known_extensions: Optional[Sequence[str]] = None,
+         tag: str = SETTINGS_WINDOW_TAG,
+     ) -> None:
+         self._config = config
+         self._on_save = on_save
+         self._on_test_mysql = on_test_mysql
++        self._on_test_server = on_test_server
+         self._tag = tag
+         self._error_tag = f"{tag}_error"
+         self._mysql_test_tag = f"{tag}_mysql_test"
++        self._server_test_tag = f"{tag}_server_test"
+ 
+         # Scalar widget references
+         self._server_fields: dict[str, int | str] = {}
+@@ -159,6 +162,17 @@ class SettingsWindow:
+                 lambda p: dpg.add_input_int(
+                     default_value=s.timeout_seconds, min_value=1, min_clamped=True, width=150, parent=p
+                 ),
+             )
++            theme.hint(
++                "Проверка доступности: TCP + EHLO (SMTP) и TCP + STAT (POP3). "
++                "Если в форме есть ящики, для POP3 дополнительно выполняется вход "
++                "по первому ящику (пароль не показывается в сообщении)."
++            )
++            test_btn = dpg.add_button(
++                label="Проверить соединение",
++                callback=self._on_test_server_clicked,
++            )
++            theme.bind(test_btn, theme.USE_BUTTON_THEME)
++            dpg.add_text("", tag=self._server_test_tag, wrap=420, show=False)
+ 
+     def _build_mailboxes_tab(self) -> None:
+         with dpg.tab(label="Ящики и роли"):
+@@ -626,6 +640,18 @@ class SettingsWindow:
+             ),
+         }
+ 
++    def _collect_server_dict(self) -> dict[str, Any]:
++        """Read the current server form values (+ mailboxes for optional auth)."""
++        self._sync_mailboxes_from_widgets()
++        return {
++            "smtp_host": str(dpg.get_value(self._server_fields["smtp_host"])),
++            "smtp_port": int(dpg.get_value(self._server_fields["smtp_port"])),
++            "pop3_host": str(dpg.get_value(self._server_fields["pop3_host"])),
++            "pop3_port": int(dpg.get_value(self._server_fields["pop3_port"])),
++            "timeout_seconds": int(dpg.get_value(self._server_fields["timeout_seconds"])),
++            "mailboxes": list(self._mailboxes_data),
++        }
++
+     def _on_test_mysql_clicked(self) -> None:
+         """Run the connection test on the current (unsaved) form values."""
+         if self._on_test_mysql is None:
+@@ -639,6 +665,19 @@ class SettingsWindow:
+             dpg.set_value(self._mysql_test_tag, result)
+             dpg.configure_item(self._mysql_test_tag, show=True)
+ 
++    def _on_test_server_clicked(self) -> None:
++        """Run POP3/SMTP availability test on the current (unsaved) form values."""
++        if self._on_test_server is None:
++            result = "проверка соединения недоступна (контроллер)"
++        else:
++            try:
++                result = str(self._on_test_server(self._collect_server_dict()))
++            except Exception as exc:
++                result = f"ошибка: {exc}"
++        if dpg.does_item_exist(self._server_test_tag):
++            dpg.set_value(self._server_test_tag, result)
++            dpg.configure_item(self._server_test_tag, show=True)
++
+     # -- Collect & save --------------------------------------------------------
+ 
+     def collect_form_dict(self) -> dict[str, Any]:
