@@ -480,3 +480,59 @@ def test_modern_theme_font_hierarchy_and_cards(dpg_context):
     assert theme.STATUS_BAR_THEME in created
     assert dpg.does_item_exist(theme.CARD_THEME)
     assert dpg.does_item_exist(theme.STATUS_BAR_THEME)
+
+
+def test_main_app_connection_status_row(dpg_context):
+    """The status bar carries the colored SMTP/POP3/LLM row (step 17).
+
+    Before the first check finishes the row shows a placeholder; after
+    render_connection_status the labels follow the check results:
+    green OK/ON, muted for an available-but-disabled service, red OFF.
+    """
+    from p_mail_client.net.healthcheck import CheckResult
+    from p_mail_client.ui import theme as _theme
+
+    cfg = build_config(
+        {
+            "mailboxes": [
+                {"login": "errors", "role": "errors", "title": "Ошибки", "in_feeds": True},
+            ]
+        }
+    )
+    ctrl = StubController(cfg)
+    app = MailClientApp(ctrl)
+    app.build_ui(width=1280, height=800)
+
+    # placeholder until the background checker returns its first pass
+    children = dpg.get_item_children(MailClientApp.STATUS_CONN_TAG, 1)
+    assert children
+    assert "проверка соединений" in dpg.get_value(children[0])
+
+    app.render_connection_status(
+        [
+            CheckResult("SMTP", True, "EHLO ok"),
+            CheckResult("POP3", True, "вход errors, писем: 0"),
+            CheckResult("LLM", True, "доступен, но выключен в настройках", disabled=True),
+        ]
+    )
+    kids = dpg.get_item_children(MailClientApp.STATUS_CONN_TAG, 1)
+    assert [dpg.get_value(k) for k in kids] == ["SMTP OK", "POP3 OK", "LLM ON"]
+    # DearPyGui returns colors normalized to 0..1: compare via 0..255
+    def _as255(color):
+        return tuple(int(round(float(c) * 255)) for c in color)
+
+    colors = [_as255(dpg.get_item_configuration(k)["color"]) for k in kids]
+    assert colors[0] == _theme.OK
+    assert colors[1] == _theme.OK
+    assert colors[2] == _theme.MUTED
+
+    app.render_connection_status(
+        [
+            CheckResult("SMTP", False, "нет связи"),
+            CheckResult("POP3", False, "нет связи"),
+            CheckResult("LLM", False, "нет связи"),
+        ]
+    )
+    kids = dpg.get_item_children(MailClientApp.STATUS_CONN_TAG, 1)
+    assert [dpg.get_value(k) for k in kids] == ["SMTP OFF", "POP3 OFF", "LLM OFF"]
+    assert all(_as255(dpg.get_item_configuration(k)["color"]) == _theme.BAD for k in kids)
