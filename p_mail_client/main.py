@@ -222,6 +222,11 @@ class AppController:
         self._extensions = ExtensionRegistry(on_error=self._on_extension_error)
         self._extension_report = ExtensionLoadReport()
         self._load_extensions()
+        # step 17: background connection status (SMTP/POP3/LLM) for the
+        # main status bar; results are produced by a worker thread and
+        # consumed by the GUI through drain_connection_results()
+        self._conn_guard = threading.Lock()
+        self._connection_results: Optional[list] = None
 
     @property
     def config(self) -> Config:
@@ -851,6 +856,73 @@ class AppController:
         from p_mail_client.net.healthcheck import connection_checks_from_dict as _check
 
         return _check(data)
+
+    # -- step 17: background connection status of the main window ------------
+
+    def _connection_form_data(self) -> dict:
+        """Plain dict for the healthcheck built from the current config."""
+        srv = self._config.server
+        llm = self._config.llm
+        return {
+            "smtp_host": srv.smtp_host,
+            "smtp_port": srv.smtp_port,
+            "pop3_host": srv.pop3_host,
+            "pop3_port": srv.pop3_port,
+            "timeout_seconds": srv.timeout_seconds,
+            "mailboxes": [
+                {"login": mb.login, "password": mb.password}
+                for mb in self._config.mailboxes[:1]
+            ],
+            "llm": {
+                "enabled": llm.enabled,
+                "base_url": llm.base_url,
+                "model": llm.model,
+                "api_key": llm.api_key,
+                "timeout_seconds": llm.timeout_seconds,
+            },
+        }
+
+    def start_connection_checks(self) -> None:
+        """Run the SMTP/POP3/LLM checks in a background thread.
+
+        A pass in progress is skipped (non-blocking guard). The results
+        land in :attr:`_connection_results` and reach the GUI through
+        :meth:`drain_connection_results` - DearPyGui is never touched
+        from the worker thread.
+        """
+        if not self._conn_guard.acquire(blocking=False):
+            return
+
+        def _worker() -> None:
+            try:
+                from p_mail_client.net.healthcheck import (
+                    CheckResult,
+                    connection_checks_from_dict as _check,
+                )
+
+                try:
+                    results: list = _check(self._connection_form_data())
+                except Exception as exc:  # never break the app by a check
+                    results = [
+                        CheckResult("SMTP", False, f"ошибка проверки: {exc}"),
+                        CheckResult("POP3", False, f"ошибка проверки: {exc}"),
+                    ]
+                self._connection_results = results
+            finally:
+                self._conn_guard.release()
+
+        threading.Thread(target=_worker, name="conn-check", daemon=True).start()
+
+    def drain_connection_results(self) -> Optional[list]:
+        """Latest connection check results, or None when nothing new.
+
+        The GUI reads the pending results once; they are kept out of
+        the queue afterwards, so the status row updates only when a
+        fresh pass finished (started or re-run by the poll timer).
+        """
+        results = self._connection_results
+        self._connection_results = None
+        return results
 
     def llm_checks_from_dict(self, data: dict) -> list:
         """LLM-only check results from settings-window form values.
