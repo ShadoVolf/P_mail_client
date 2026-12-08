@@ -294,6 +294,22 @@ class AppController:
         mb = self._config.mailbox(login)
         if mb is not None:
             mb.in_feeds = not mb.in_feeds
+            assignments = getattr(self._config.appearance, "slot_assignments", [])
+            if assignments:
+                key = mb.login.lower().strip()
+                if not mb.in_feeds:
+                    self._config.appearance.slot_assignments = [
+                        [item for item in slot if item != key] for slot in assignments
+                    ]
+                elif not any(key in slot for slot in assignments):
+                    placed = False
+                    for slot in assignments:
+                        if not slot:
+                            slot.append(key)
+                            placed = True
+                            break
+                    if not placed and assignments:
+                        assignments[-1].append(key)
             save_config(self._config_path, self._config)
         return self._config
 
@@ -551,9 +567,74 @@ class AppController:
 
     def set_slot_count(self, count: int) -> Config:
         """Persist the appearance slot count and return the updated config."""
-        self._config.appearance.slots = int(min(12, max(1, int(count))))
+        new_count = int(min(12, max(1, int(count))))
+        self._config.appearance.slots = new_count
+        assignments = getattr(self._config.appearance, "slot_assignments", [])
+        if assignments:
+            trimmed = [list(s) for s in assignments[:new_count]]
+            while len(trimmed) < new_count:
+                trimmed.append([])
+            self._config.appearance.slot_assignments = trimmed
         save_config(self._config_path, self._config)
         return self._config
+
+    def set_slot_assignments(
+        self, assignments: list[list[str]], slots: Optional[int] = None
+    ) -> Config:
+        """Persist explicit per-slot mailbox assignments (or [] for auto)."""
+        if slots is not None:
+            self._config.appearance.slots = int(min(12, max(1, int(slots))))
+        target_slots = self._config.appearance.slots
+        if not assignments:
+            self._config.appearance.slot_assignments = []
+        else:
+            cleaned: list[list[str]] = []
+            for slot in assignments[:target_slots]:
+                seen: set[str] = set()
+                items: list[str] = []
+                for raw in slot:
+                    login = str(raw).lower().strip()
+                    if login and login not in seen:
+                        seen.add(login)
+                        items.append(login)
+                cleaned.append(items)
+            while len(cleaned) < target_slots:
+                cleaned.append([])
+            self._config.appearance.slot_assignments = cleaned
+            # Keep in_feeds in sync when a mailbox is explicitly assigned
+            assigned_logins = {login for slot in cleaned for login in slot}
+            for mb in self._config.mailboxes:
+                if mb.login in assigned_logins:
+                    mb.in_feeds = True
+        save_config(self._config_path, self._config)
+        self.log_event("info", "настройки", detail="обновлено назначение ящиков в слоты")
+        return self._config
+
+    def assign_slot(self, slot_index: int, logins: list[str]) -> Config:
+        """Assign one slot to the given mailbox logins and persist config."""
+        from p_mail_client.ui.feeds import FeedGrid
+
+        slots = int(min(12, max(1, self._config.appearance.slots)))
+        if slot_index < 0 or slot_index >= slots:
+            return self._config
+        current = list(getattr(self._config.appearance, "slot_assignments", []) or [])
+        if not current:
+            current = FeedGrid.auto_assignments(self._config.mailboxes, slots)
+        while len(current) < slots:
+            current.append([])
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for raw in logins:
+            key = str(raw).lower().strip()
+            if key and key not in seen:
+                seen.add(key)
+                cleaned.append(key)
+        current[slot_index] = cleaned
+        return self.set_slot_assignments(current, slots=slots)
+
+    def reset_slot_assignments(self) -> Config:
+        """Reset slot assignments back to automatic distribution."""
+        return self.set_slot_assignments([])
 
     def add_mailbox_row(self) -> str:
         """Add one empty mailbox row to the config table (menu 'Ящики').

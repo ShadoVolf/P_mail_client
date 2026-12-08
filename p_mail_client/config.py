@@ -94,13 +94,15 @@ class ExtensionsSettings:
 
 @dataclass
 class AppearanceSettings:
-    """Appearance settings: the number of feed slots on the desk.
+    """Appearance settings: feed slot count and per-slot mailbox assignments.
 
-    The slot windows are sized automatically for the current screen,
-    so only the count is stored here (1..12).
+    ``slots`` sets the number of feed slots (1..12). ``slot_assignments``
+    optionally maps each slot index (0-based) to a list of mailbox logins;
+    when empty, mailboxes with ``in_feeds=True`` are auto-distributed.
     """
 
     slots: int = 4
+    slot_assignments: list[list[str]] = field(default_factory=list)
 
 
 @dataclass
@@ -332,10 +334,39 @@ def _parse_extensions(data: Any) -> ExtensionsSettings:
     return ExtensionsSettings(directory=directory, enabled=enabled)
 
 
+def _parse_slot_assignments(raw: Any) -> list[list[str]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError(
+            f"appearance.slot_assignments must be a list, got {type(raw).__name__}"
+        )
+    result: list[list[str]] = []
+    for i, slot_raw in enumerate(raw):
+        if not isinstance(slot_raw, list):
+            raise ConfigError(
+                f"appearance.slot_assignments[{i}] must be a list, got {type(slot_raw).__name__}"
+            )
+        seen: set[str] = set()
+        logins: list[str] = []
+        for j, item in enumerate(slot_raw):
+            if not isinstance(item, str):
+                raise ConfigError(
+                    f"appearance.slot_assignments[{i}][{j}]: expected string"
+                )
+            login = item.lower().strip()
+            if login and login not in seen:
+                seen.add(login)
+                logins.append(login)
+        result.append(logins)
+    return result
+
+
 def _parse_appearance(data: Any) -> AppearanceSettings:
     d = _require_dict(data if data is not None else {}, "appearance")
     return AppearanceSettings(
         slots=_int_field(d, "slots", 4, min_val=1, max_val=12, name="appearance.slots"),
+        slot_assignments=_parse_slot_assignments(d.get("slot_assignments")),
     )
 
 
