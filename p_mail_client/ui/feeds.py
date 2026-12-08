@@ -6,7 +6,7 @@ local ``MessageStore`` -- the storage abstraction: the ui layer never
 calls sqlite or poplib directly -- applies the in-feed filters (text,
 period today/week/all) and the column sorting, and counts unread and
 newly fetched messages. ``FeedGrid`` distributes the configured
-mailboxes over the visible feed slots (1, 2 or 4): every selected
+mailboxes over the visible feed slots (any count 1..12): every selected
 mailbox gets a slot of its own while the surplus goes into one
 combined "other" feed. ``FeedBoard`` keeps one model per slot and
 prepares the status-bar notification about new messages per mailbox.
@@ -39,8 +39,8 @@ PERIOD_DAYS: dict[str, Optional[int]] = {
     PERIOD_WEEK: 7,
 }
 
-#: Feed slot counts allowed on the toolbar switch (1, 2 or 2x2 grid).
-ALLOWED_SLOT_COUNTS = (1, 2, 4)
+#: Feed slot counts allowed on the desk: any number from 1 to 12.
+ALLOWED_SLOT_COUNTS = tuple(range(1, 13))
 
 #: Sortable columns of the feed table.
 SORT_COLUMNS = ("date", "from", "subject", "size", "mailbox", "read", "category")
@@ -412,7 +412,8 @@ class FeedGrid:
     Selected mailboxes (``in_feeds``) are placed one per slot; when
     there are more of them than slots, the first slots get one mailbox
     each and the surplus is collected into one combined "other" feed
-    on the last slot. Unselected mailboxes never appear in feeds.
+    on the last slot. Unselected mailboxes never appear in feeds. Any
+    slot count from 1 to 12 is allowed.
     """
 
     def __init__(self, mailboxes: Sequence[MailboxConfig], slots: int = 4) -> None:
@@ -478,7 +479,7 @@ class FeedBoard:
 
     @property
     def slots(self) -> int:
-        """Number of visible feed slots (1, 2 or 4)."""
+        """Number of visible feed slots (1..12)."""
         return self._grid._slots
 
     @property
@@ -522,7 +523,7 @@ class FeedBoard:
         if not new_messages:
             return "новых писем нет"
         parts = ", ".join(
-            f"{mailbox} — {count}" for mailbox, count in new_messages.items()
+            f"{mailbox} - {count}" for mailbox, count in new_messages.items()
         )
         return f"новых писем: {parts}"
 
@@ -533,14 +534,15 @@ class FeedBoard:
 class FeedsView:
     """Renders one feed board with DearPyGui.
 
-    This is the thin GUI layer on top of ``FeedBoard``: a child window
-    per slot with a heading (title plus unread counter), a toolbar
-    (text filter, period preset, column sort, refresh button) and a
-    table of the feed rows. New rows are tinted with the role color.
-    All data operations go through the board model; the callbacks
-    (``on_refresh`` -- "Refresh now", ``on_open`` -- open a message,
-    ``on_delete`` -- delete in the feed) are provided by ui/app.py of
-    step 6/8.
+    Each slot is a free (movable, resizable) top-level window: the
+    window title carries the feed name and the unread counter. The
+    application positions and sizes the windows automatically for the
+    current screen (ui/app.py) while the user can still drag them
+    around. Inside: a toolbar (text filter, period preset, column
+    sort, refresh button) and a table of the feed rows. New rows are
+    tinted with the role color. All data operations go through the
+    board model; the callbacks (``on_refresh``, ``on_open``,
+    ``on_delete``) are provided by ui/app.py.
     """
 
     PERIOD_LABELS = {PERIOD_ALL: "всё", PERIOD_TODAY: "сегодня", PERIOD_WEEK: "неделя"}
@@ -574,7 +576,7 @@ class FeedsView:
         self._slot_rects: list[tuple[int, int, int, int]] = []
 
     def build(self, parent: int, slot_rects: Sequence[tuple[int, int, int, int]]) -> None:
-        """Build a child window per slot at the given layout rectangles."""
+        """Build a free slot window per slot at the given layout rectangles."""
         import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
 
         self._parent = parent
@@ -586,18 +588,21 @@ class FeedsView:
         self._register_delete_key(dpg)
 
     def set_slot_rects(self, slot_rects: Sequence[tuple[int, int, int, int]]) -> None:
-        """Move/resize the slot windows (viewport resize handler)."""
+        """Move/resize the free slot windows (viewport resize handler)."""
         import dearpygui.dearpygui as dpg  # lazy
 
         self._slot_rects = list(slot_rects)
         for index, _feed in enumerate(self._board.feeds):
             if index >= len(self._slot_rects):
                 break
+            tag = self._feed_tag(index)
+            if not dpg.does_item_exist(tag):
+                continue
             x, y, w, h = self._slot_rects[index]
-            dpg.configure_item(self._feed_tag(index), pos=(x, y), width=w, height=h)
+            dpg.configure_item(tag, pos=(x, y), width=w, height=h)
 
     def set_slot_count(self, count: int) -> None:
-        """Toolbar slot switch (1/2/4): re-distribute and rebuild the slots."""
+        """Re-distribute the mailboxes over a new slot count (1..12)."""
         import dearpygui.dearpygui as dpg  # lazy
 
         self._board.set_slot_count(count)
@@ -631,44 +636,30 @@ class FeedsView:
     def _table_tag(self, index: int) -> str:
         return f"feeds_table_{index}"
 
-    def _heading_tag(self, index: int) -> str:
-        return f"feeds_heading_{index}"
-
     def _build_feed(self, dpg, index: int, feed: FeedModel) -> None:
         from p_mail_client.ui import theme
 
         x, y, w, h = self._slot_rects[index]
-        with dpg.child_window(
+        with dpg.window(
             tag=self._feed_tag(index),
-            parent=self._parent,
+            label=feed.title or f"Слот {index + 1}",
             pos=(x, y),
             width=w,
             height=h,
-            border=True,
-            no_scrollbar=True,
-        ) as card:
-            theme.bind(card, theme.CHILD_WINDOW_THEME)
-            self._build_heading(dpg, index, feed)
+            no_collapse=True,
+        ) as slot_win:
+            theme.bind(slot_win, theme.CHILD_WINDOW_THEME)
             self._build_toolbar(dpg, index, feed)
             dpg.add_separator()
             self._build_table(dpg, index, feed)
 
-    def _build_heading(self, dpg, index: int, feed: FeedModel) -> None:
-        from p_mail_client.ui import theme
-
-        title = feed.title or "(пустой слот)"
-        accent = theme.ACCENT if feed.is_summary else role_color(feed.role)
-        with dpg.group(horizontal=True):
-            dpg.add_text("●", color=accent)
-            heading_id = dpg.add_text(title, tag=self._heading_tag(index), color=theme.TEXT)
-            theme.bind_font(heading_id, theme.HEADER_FONT_TAG)
-        self._update_heading(dpg, index, feed)
-
     def _update_heading(self, dpg, index: int, feed: FeedModel) -> None:
-        title = feed.title or "(пустой слот)"
+        """The window title carries the feed name and the unread count."""
+        title = feed.title or f"Слот {index + 1} (пусто)"
         if feed.unread_count:
-            title = f"{title}   •   непрочитано: {feed.unread_count}"
-        dpg.set_value(self._heading_tag(index), title)
+            title = f"{title} - непрочитано: {feed.unread_count}"
+        if dpg.does_item_exist(self._feed_tag(index)):
+            dpg.configure_item(self._feed_tag(index), label=title)
 
     def _build_toolbar(self, dpg, index: int, feed: FeedModel) -> None:
         from p_mail_client.ui import theme
@@ -762,7 +753,7 @@ class FeedsView:
             columns.insert(3, "mailbox")
         columns.append("actions")
         # parent is passed explicitly: the table is (re)built from
-        # refresh() too, outside of the child_window context manager.
+        # refresh() too, outside of the slot window context manager.
         fixed_widths = {
             "read": 26,
             "date": 116,
