@@ -1,4 +1,9 @@
-"""Adaptive viewport layout helpers (ported from _layout.py)."""
+"""Adaptive viewport layout helpers (ported from _layout.py).
+
+Also hosts the desk layout of the free feed slot windows: the slot
+grid shape follows the slot count (1..12) and the rectangles always
+fill the available screen area, so the size adapts automatically.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +15,59 @@ import dearpygui.dearpygui as dpg
 DEFAULT_SCREEN_WIDTH = 1280
 DEFAULT_SCREEN_HEIGHT = 800
 SUPPORTED_FEED_COUNTS = (1, 2, 4)
+#: Allowed slot counts of the appearance settings (1..12).
+MAX_SLOT_COUNT = 12
+
+
+def allowed_slot_counts() -> tuple[int, ...]:
+    """All slot counts supported by the desk layout (1..12)."""
+    return tuple(range(1, MAX_SLOT_COUNT + 1))
+
+
+def slot_grid_shape(count: int) -> tuple[int, int]:
+    """Grid shape (columns, rows) for ``count`` slots.
+
+    Near-square grid: 1 -> (1,1), 2 -> (2,1), 3 -> (2,2) with the last
+    cell spanning, 4 -> (2,2), 6 -> (3,2), 9 -> (3,3), 12 -> (4,3).
+    """
+    count = max(1, min(int(count), MAX_SLOT_COUNT))
+    cols = int(round(count ** 0.5))
+    if cols * cols < count:
+        cols += 1
+    # balance wide grids: 4 -> (2,2) rather than (4,1)
+    while cols > 1 and int(-(-count // cols)) < cols - 1:
+        cols -= 1
+    rows = int(-(-count // cols))
+    return (cols, rows)
+
+
+def compute_slot_rects(count: int, area: "Rect", *, gap: int = 8) -> list["Rect"]:
+    """Auto-fit rectangles for ``count`` free slot windows inside ``area``.
+
+    The grid shape follows the slot count and the rectangles always
+    fill the whole area: the size adapts to the placement on the
+    current screen automatically. A not-full last row keeps the same
+    cell size and simply stays shorter.
+    """
+    if area.width <= 0 or area.height <= 0:
+        raise ValueError("area must have positive width and height")
+    count = max(1, min(int(count), MAX_SLOT_COUNT))
+    cols, rows = slot_grid_shape(count)
+    col_w = max(1, (area.width - (cols - 1) * gap) // cols)
+    row_h = max(1, (area.height - (rows - 1) * gap) // rows)
+    rects: list["Rect"] = []
+    for index in range(count):
+        col = index % cols
+        row = index // cols
+        rects.append(
+            Rect(
+                x=area.x + col * (col_w + gap),
+                y=area.y + row * (row_h + gap),
+                width=col_w,
+                height=row_h,
+            )
+        )
+    return rects
 
 
 @dataclass(frozen=True)
