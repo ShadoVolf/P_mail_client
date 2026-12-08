@@ -539,7 +539,13 @@ class AppController:
         """Connection test for the LLM window; errors become readable text."""
         client = self.llm_client()
         if client is None:
-            return "LLM отключён в настройках (llm.enabled=false)"
+            return (
+                "LLM отключён в сохранённом config.json (llm.enabled=false). "
+                "Включите «Включить LLM-анализ» на вкладке LLM в настройках и "
+                "нажмите «Сохранить и применить». Само соединение можно "
+                "проверить кнопкой «Проверить соединение» в этой вкладке — "
+                "она работает ещё до сохранения."
+            )
         try:
             return client.healthcheck()
         except LlmError as exc:
@@ -728,6 +734,63 @@ class AppController:
             return healthcheck_settings(cfg.mysql_log)
         except DbLogError as exc:
             return f"ошибка: {exc}"
+
+    def server_healthcheck_from_dict(self, data: dict) -> str:
+        """POP3/SMTP availability test from settings-window form values."""
+        from p_mail_client.net.healthcheck import server_healthcheck_from_dict as _check
+
+        return _check(data)
+
+    def llm_healthcheck_from_dict(self, data: dict) -> str:
+        """LLM connection test from raw settings-window form values.
+
+        Works on the unsaved form (menu «Настройки», tab LLM): the
+        endpoint is probed regardless of the ``enabled`` checkbox so a
+        connection can be verified before saving. ``data`` holds the
+        raw llm section fields (enabled, base_url, model, api_key,
+        timeout_seconds, ...).
+        """
+        base_url = str(data.get("base_url", "") or "").strip()
+        model = str(data.get("model", "") or "").strip()
+        if not base_url:
+            return "ошибка настроек: base_url не задан"
+        if not model:
+            return "ошибка настроек: model не задан"
+        try:
+            timeout = int(data.get("timeout_seconds", 30) or 30)
+        except (TypeError, ValueError):
+            timeout = 30
+        try:
+            client = LlmClient(
+                base_url,
+                model,
+                str(data.get("api_key", "") or ""),
+                timeout_seconds=max(1, timeout),
+                max_text_length=4000,
+            )
+        except LlmError as exc:
+            return f"ошибка настроек: {exc}"
+        note = "" if bool(data.get("enabled")) else (
+            " (примечание: галочка «Включить LLM-анализ» сейчас снята — "
+            "не забудьте включить её перед сохранением)"
+        )
+        try:
+            return client.healthcheck() + note
+        except LlmError as exc:
+            return f"ошибка: {exc}"
+
+    def fetch_db_mailboxes(self, data: dict) -> list[dict]:
+        """Mailboxes of the server table ``mail_server_mailboxes``.
+
+        ``data`` is the raw mysql_log section from the settings form
+        (possibly unsaved); the rows become the pick list of the
+        "add mailbox from DB" control. Raises DbLogError with a
+        readable message when the DB is unreachable.
+        """
+        from p_mail_client.dblog import fetch_server_mailboxes
+
+        cfg = build_config({"mysql_log": dict(data)})
+        return fetch_server_mailboxes(cfg.mysql_log)
 
     # -- step 16: extension mechanism -------------------------------------
 
