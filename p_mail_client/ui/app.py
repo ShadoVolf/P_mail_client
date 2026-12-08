@@ -78,6 +78,7 @@ class MailClientApp:
     SLOT_INPUT_TAG = "main_slots_input"
     FEEDS_TOOLBAR_TAG = "main_feeds_toolbar"
     STATUS_BOX_TAG = "main_status_bar_box"
+    STATUS_CONN_TAG = "main_status_conn_row"
     STATUS_TEXT_TAG = "main_status_bar_text"
     NOTICE_POPUP_TAG = "main_feature_notice_modal"
     MENU_BAR_TAG = "main_menu_bar"
@@ -104,6 +105,7 @@ class MailClientApp:
         self._llm_window: LlmWindow | None = None
         self._log_window: LogWindow | None = None
         self._last_status_refresh = 0.0
+        self._last_conn_check = 0.0
 
     @property
     def controller(self) -> ClientController:
@@ -181,6 +183,11 @@ class MailClientApp:
         auto_cleanup = getattr(self._controller, "start_auto_cleanup", None)
         if callable(auto_cleanup):
             auto_cleanup()
+        # step 17: first connection status pass for the status bar
+        conn_checks = getattr(self._controller, "start_connection_checks", None)
+        if callable(conn_checks):
+            conn_checks()
+            self._last_conn_check = time.monotonic()
 
     def _stop_background_jobs(self) -> None:
         """Stop the background schedulers before shutdown."""
@@ -205,6 +212,19 @@ class MailClientApp:
         drain_notices = getattr(self._controller, "drain_dblog_notices", None)
         if callable(drain_notices):
             notices = drain_notices()
+        # step 17: connection status row (SMTP OK / POP3 OK / LLM ON) -
+        # results come from the background checker, re-run every 60 s
+        drain_conn = getattr(self._controller, "drain_connection_results", None)
+        if callable(drain_conn):
+            results = drain_conn()
+            if results is not None:
+                self.render_connection_status(results)
+            now_conn = time.monotonic()
+            if now_conn - self._last_conn_check >= 60.0:
+                self._last_conn_check = now_conn
+                rerun = getattr(self._controller, "start_connection_checks", None)
+                if callable(rerun):
+                    rerun()
         drain = getattr(self._controller, "drain_ui_reports", None)
         if callable(drain):
             reports = drain()
@@ -347,6 +367,11 @@ class MailClientApp:
                 no_scrollbar=True,
             ) as status_box:
                 theme.bind(status_box, theme.STATUS_BAR_THEME)
+                with dpg.group(horizontal=True, tag=self.STATUS_CONN_TAG):
+                    dpg.add_text(
+                        "проверка соединений...",
+                        color=theme.MUTED,
+                    )
                 dpg.add_text("", tag=self.STATUS_TEXT_TAG, color=theme.TEXT, wrap=-1)
 
     # -- Layout & Resize -------------------------------------------------------
@@ -708,6 +733,32 @@ class MailClientApp:
                         theme.USE_BUTTON_THEME if mb.in_feeds else theme.NOT_USE_BUTTON_THEME,
                     )
             dpg.add_spacer(parent=self.LEFT_LIST_TAG, height=2)
+
+    def render_connection_status(self, results: Any) -> None:
+        """Colored connection row in the status bar (step 17).
+
+        Renders 'SMTP OK', 'POP3 OK', 'LLM ON' in green (or 'OFF' in
+        red / muted-ON for a service that answers but is switched off
+        in the settings). ``results`` is a list of CheckResult-like
+        objects produced by the background checker of the controller.
+        """
+        if not dpg.does_item_exist(self.STATUS_CONN_TAG):
+            return
+        dpg.delete_item(self.STATUS_CONN_TAG, children_only=True)
+        for item in list(results or []):
+            name = str(getattr(item, "name", "")).strip()
+            if not name:
+                continue
+            state = str(getattr(item, "state_text", "OFF")).strip() or "OFF"
+            ok = bool(getattr(item, "ok", False))
+            disabled = bool(getattr(item, "disabled", False))
+            if ok and not disabled:
+                color = theme.OK
+            elif ok and disabled:
+                color = theme.MUTED
+            else:
+                color = theme.BAD
+            dpg.add_text(f"{name} {state}", color=color, parent=self.STATUS_CONN_TAG)
 
     def refresh_status_bar(self, notice: str | None = None) -> None:
         """Update status bar text with server, last fetch, message count, countdown."""
