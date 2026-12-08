@@ -58,6 +58,40 @@ def test_feed_layout_non_overlapping_and_inside(count: int):
             assert not rect.intersects(slots[j])
 
 
+@pytest.mark.parametrize("count", list(range(1, 13)))
+def test_slot_grid_shape_near_square(count: int):
+    cols, rows = layout.slot_grid_shape(count)
+    assert cols * rows >= count
+    assert abs(cols - rows) <= 1
+
+
+def test_slot_grid_shape_known_values():
+    assert layout.slot_grid_shape(1) == (1, 1)
+    assert layout.slot_grid_shape(2) == (2, 1)
+    assert layout.slot_grid_shape(4) == (2, 2)
+    assert layout.slot_grid_shape(6) == (3, 2)
+    assert layout.slot_grid_shape(12) == (4, 3)
+
+
+@pytest.mark.parametrize("count", list(range(1, 13)))
+def test_compute_slot_rects_auto_fit(count: int):
+    area = layout.Rect(0, 40, 900, 700)
+    rects = layout.compute_slot_rects(count, area)
+    assert len(rects) == count
+    for rect in rects:
+        assert rect.inside(area), rect
+    for i, rect in enumerate(rects):
+        for j in range(i + 1, len(rects)):
+            assert not rect.intersects(rects[j]), (i, j)
+
+
+def test_compute_slot_rects_resizes_with_screen():
+    small = layout.compute_slot_rects(4, layout.Rect(0, 30, 800, 500))
+    large = layout.compute_slot_rects(4, layout.Rect(0, 30, 1920, 1000))
+    assert large[0].width > small[0].width
+    assert large[0].height > small[0].height
+
+
 def test_feed_layout_invalid_count():
     area = layout.Rect(0, 0, 800, 600)
     with pytest.raises(ValueError):
@@ -149,15 +183,36 @@ def test_main_app_builds_and_toggles_mailboxes(dpg_context):
     app = MailClientApp(ctrl)
     ml = app.build_ui(width=1280, height=800)
 
-    assert dpg.does_item_exist(MailClientApp.LEFT_WIN_TAG)
-    assert dpg.does_item_exist(MailClientApp.FEEDS_WIN_TAG)
-    assert dpg.does_item_exist(MailClientApp.STATUS_WIN_TAG)
-    assert ml.left.width > 0
+    assert dpg.does_item_exist(MailClientApp.MAIN_PANEL_TAG)
+    assert dpg.does_item_exist(MailClientApp.LEFT_LIST_TAG)
+    assert dpg.does_item_exist(MailClientApp.STATUS_BOX_TAG)
     assert "127.0.0.1:8110" in dpg.get_value(MailClientApp.STATUS_TEXT_TAG)
     assert "писем: 15" in dpg.get_value(MailClientApp.STATUS_TEXT_TAG)
 
     app._on_toggle_feed("lazurit")
     assert ctrl.config.mailbox("lazurit").in_feeds is True
+
+
+def test_main_app_slot_count_switch(dpg_context):
+    cfg = build_config(
+        {
+            "mailboxes": [
+                {"login": "errors", "role": "errors", "title": "Ошибки", "in_feeds": True},
+            ],
+            "appearance": {"slots": 2},
+        }
+    )
+    ctrl = StubController(cfg)
+    app = MailClientApp(ctrl)
+    app.build_ui(width=1280, height=800)
+
+    # the appearance section drives the initial slot count
+    assert app._slot_count == 2
+    assert dpg.get_value(MailClientApp.SLOT_INPUT_TAG) == 2
+
+    app._set_slot_count(6)
+    assert app._slot_count == 6
+    assert dpg.get_value(MailClientApp.SLOT_INPUT_TAG) == 6
 
 
 def test_settings_window_edits_and_saves_all_sections(dpg_context):
@@ -195,6 +250,13 @@ def test_settings_window_edits_and_saves_all_sections(dpg_context):
     assert saved[0].mysql_log.password == "dbpw"
     assert saved[0].extensions.enabled == {"sample": True}
 
+    # appearance section: the slot count survives the form roundtrip
+    # (_handle_save closes the modal, so the window is rebuilt first)
+    win.show()
+    dpg.set_value(win._appearance_fields["slots"], 6)
+    win._handle_save()
+    assert saved[1].appearance.slots == 6
+
 
 def test_settings_form_roundtrip_and_validation():
     cfg = build_config(
@@ -202,6 +264,7 @@ def test_settings_form_roundtrip_and_validation():
             "mailboxes": [MailboxConfig("errors", "pw", "errors", "Ошибки", True).__dict__],
             "mysql_log": {"enabled": True, "host": "MES1", "port": 3306},
             "extensions": {"directory": "extensions", "enabled": {"notifier": False}},
+            "appearance": {"slots": 3},
         }
     )
     form = config_to_form_dict(cfg)
@@ -209,6 +272,11 @@ def test_settings_form_roundtrip_and_validation():
     assert rebuilt == cfg
 
     form["fetch"]["interval_seconds"] = 2
+    with pytest.raises(ConfigError):
+        form_dict_to_config(form)
+
+    form["fetch"]["interval_seconds"] = 30
+    form["appearance"]["slots"] = 13
     with pytest.raises(ConfigError):
         form_dict_to_config(form)
 
@@ -336,6 +404,8 @@ def test_dpg1_cyrillic_remap_helper(monkeypatch):
     assert ("remap", 0x00FF, 0x044F) in calls  # я
     assert ("remap", 0x00A8, 0x0401) in calls  # Ё
     assert ("remap", 0x00B8, 0x0451) in calls  # ё
+
+
 def test_dpg_needs_explicit_ranges_for_1x_and_20x(monkeypatch):
     monkeypatch.setattr(theme.importlib.metadata, "version", lambda _pkg: "1.11.1")
     assert theme._dpg_needs_explicit_ranges() is True
