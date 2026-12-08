@@ -1,13 +1,12 @@
-"""Main DearPyGui application window: right-side control panel and free
-feed slot windows.
+"""Main DearPyGui application shell: non-overlapping sidebar, feed slots and status bar.
 
-The control panel (mailboxes, feed slot count, quick actions, status
-bar) is a separate window docked to the right edge of the screen.
-Every feed slot is a free (movable, resizable) window placed on the
-rest of the screen; their positions and sizes adapt automatically to
-the slot count from the appearance settings and the current screen
-size. All data operations go through the controller; the GUI never
-imports poplib/smtplib/sqlite.
+The interface uses a clean, pinned three-zone layout:
+- Left sidebar (``MAIN_PANEL_TAG``): quick actions, slot count & assignment
+  controls, and mailbox cards with unread counters and slot badges.
+- Center/right workspace: non-overlapping grid of feed slots (1..12),
+  each with an inline mailbox-to-slot selector, filters, and adaptive table.
+- Bottom footer (``STATUS_BOX_TAG``): full-width bar showing colored
+  SMTP/POP3/LLM statuses, server address, last fetch, and next-fetch timer.
 """
 
 from __future__ import annotations
@@ -20,12 +19,18 @@ import dearpygui.dearpygui as dpg
 from p_mail_client.config import Config
 from p_mail_client.ui import layout, theme
 from p_mail_client.ui.cleanup_window import CleanupModel, CleanupWindow
-from p_mail_client.ui.compose_window import ComposeActions, ComposeModel, ComposeWindow
-from p_mail_client.ui.feeds import FeedBoard, FeedStore, FeedsView
+from p_mail_client.ui.compose_window import (
+    ComposeActions,
+    ComposeDraft,
+    ComposeModel,
+    ComposeWindow,
+)
+from p_mail_client.ui.feeds import FeedBoard, FeedGrid, FeedStore, FeedsView
 from p_mail_client.ui.llm_window import LlmActions, LlmModel, LlmWindow
 from p_mail_client.ui.log_window import LogActions, LogModel, LogWindow
 from p_mail_client.ui.message_view import MessageActions, MessageView, MessageWindow
 from p_mail_client.ui.settings_window import SettingsWindow
+from p_mail_client.ui.slots_window import SlotsWindow
 from p_mail_client.ui.stats_window import StatsModel, StatsWindow
 
 #: Window title and control panel caption of the client.
@@ -76,6 +81,7 @@ class MailClientApp:
     MAIN_PANEL_TAG = "main_panel_window"
     LEFT_LIST_TAG = "main_left_mailboxes_list"
     SLOT_INPUT_TAG = "main_slots_input"
+    SLOT_MODE_TAG = "main_slots_mode_label"
     FEEDS_TOOLBAR_TAG = "main_feeds_toolbar"
     STATUS_BOX_TAG = "main_status_bar_box"
     STATUS_CONN_TAG = "main_status_conn_row"
@@ -88,9 +94,7 @@ class MailClientApp:
         self._status_notice = ""
         self._panel_visible = True
         self._settings_win: SettingsWindow | None = None
-        # Feeds of step 7 are bound only when the controller provides a
-        # storage (the real AppController does; lightweight test
-        # controllers may not).
+        self._slots_win: SlotsWindow | None = None
         self._store: FeedStore | None = getattr(controller, "store", None)
         self._feed_board: FeedBoard | None = None
         self._feeds_view: FeedsView | None = None
@@ -117,7 +121,7 @@ class MailClientApp:
         width: int = layout.DEFAULT_SCREEN_WIDTH,
         height: int = layout.DEFAULT_SCREEN_HEIGHT,
     ) -> layout.MainLayout:
-        """Build themes, fonts, menu bar, panels and status bar in active dpg context."""
+        """Build themes, fonts, menu bar, sidebar, status bar and feed slots."""
         if not dpg.does_item_exist(theme.DEFAULT_FONT_TAG):
             theme.setup_fonts()
         theme.setup_theme()
@@ -130,6 +134,7 @@ class MailClientApp:
 
         self._build_menu_bar()
         self._build_panels()
+        self._build_status_bar()
 
         main_layout = self.apply_layout(width, height)
         layout.bind_resize_handler(self._on_viewport_resize)
@@ -145,13 +150,7 @@ class MailClientApp:
         width: int = layout.DEFAULT_SCREEN_WIDTH,
         height: int = layout.DEFAULT_SCREEN_HEIGHT,
     ) -> None:
-        """Create DearPyGui context & viewport, build UI and enter main loop.
-
-        The main loop is manual (render_dearpygui_frame) so the app can
-        poll the fetch scheduler report queue every frame and refresh
-        the status bar countdown without touching DearPyGui from the
-        scheduler thread (plan.md, risk section).
-        """
+        """Create DearPyGui context & viewport, build UI and enter main loop."""
         dpg.create_context()
         try:
             theme.setup_fonts()
@@ -159,8 +158,8 @@ class MailClientApp:
                 title=title,
                 width=width,
                 height=height,
-                min_width=760,
-                min_height=520,
+                min_width=820,
+                min_height=560,
             )
             self.build_ui(width=width, height=height)
             dpg.setup_dearpygui()
@@ -183,7 +182,6 @@ class MailClientApp:
         auto_cleanup = getattr(self._controller, "start_auto_cleanup", None)
         if callable(auto_cleanup):
             auto_cleanup()
-        # step 17: first connection status pass for the status bar
         conn_checks = getattr(self._controller, "start_connection_checks", None)
         if callable(conn_checks):
             conn_checks()
@@ -191,29 +189,17 @@ class MailClientApp:
 
     def _stop_background_jobs(self) -> None:
         """Stop the background schedulers before shutdown."""
-        stoppers = (
-            "stop_background_fetch",
-            "stop_auto_cleanup",
-        )
-        for name in stoppers:
+        for name in ("stop_background_fetch", "stop_auto_cleanup"):
             stopper = getattr(self._controller, name, None)
             if callable(stopper):
                 stopper()
 
     def poll_background_events(self) -> None:
-        """Fetch-report queue poll + 1 Hz status bar countdown refresh.
-
-        Called once per rendered frame from the main loop; safe to call
-        directly in tests (no-op without a running scheduler). Since step
-        15 the journal failure notices (MySQL writer thread) are drained
-        here too: they surface in the status bar the same way.
-        """
+        """Fetch-report queue poll + 1 Hz status bar countdown refresh."""
         notices: list[str] = []
         drain_notices = getattr(self._controller, "drain_dblog_notices", None)
         if callable(drain_notices):
             notices = drain_notices()
-        # step 17: connection status row (SMTP OK / POP3 OK / LLM ON) -
-        # results come from the background checker, re-run every 60 s
         drain_conn = getattr(self._controller, "drain_connection_results", None)
         if callable(drain_conn):
             results = drain_conn()
@@ -247,7 +233,13 @@ class MailClientApp:
     def _build_menu_bar(self) -> None:
         with dpg.viewport_menu_bar(tag=self.MENU_BAR_TAG):
             dpg.add_menu_item(label="Обновить", callback=self._on_refresh_clicked)
+            dpg.add_menu_item(label="Написать", callback=self._open_compose_new)
             with dpg.menu(label="Ящики"):
+                dpg.add_menu_item(
+                    label="Назначить ящики в слоты...",
+                    callback=self._open_slot_manager,
+                )
+                dpg.add_separator()
                 dpg.add_menu_item(
                     label="Добавить ящик (пустая строка)",
                     callback=self._on_add_mailbox_row,
@@ -261,32 +253,15 @@ class MailClientApp:
                     label="Скрыть/показать панель",
                     callback=self._on_toggle_mailboxes_panel,
                 )
-            dpg.add_menu_item(
-                label="Очистка",
-                callback=self._on_open_cleanup,
-            )
-            dpg.add_menu_item(
-                label="Статистика",
-                callback=self._on_open_stats,
-            )
-            dpg.add_menu_item(
-                label="LLM",
-                callback=self._on_open_llm,
-            )
-            dpg.add_menu_item(
-                label="Журнал",
-                callback=self._on_open_log,
-            )
+            dpg.add_menu_item(label="Очистка", callback=self._on_open_cleanup)
+            dpg.add_menu_item(label="Статистика", callback=self._on_open_stats)
+            dpg.add_menu_item(label="LLM", callback=self._on_open_llm)
+            dpg.add_menu_item(label="Журнал", callback=self._on_open_log)
             dpg.add_menu_item(label="Настройки", callback=self.open_settings)
             self._build_extensions_menu()
 
     def _build_extensions_menu(self) -> None:
-        """Menu 'Расширения' from the registry entry points (step 16).
-
-        Every enabled extension that registered a menu item appears
-        here; its callback opens the extension window. Without any
-        extensions the item stays disabled with a hint.
-        """
+        """Menu 'Расширения' from the registry entry points (step 16)."""
         provider = getattr(self._controller, "extension_menu_entries", None)
         entries = provider() if callable(provider) else []
         with dpg.menu(label="Расширения"):
@@ -295,146 +270,197 @@ class MailClientApp:
                 return
             for entry in entries:
                 dpg.add_menu_item(
-                    label=str(entry.get('label', "")),
+                    label=str(entry.get("label", "")),
                     callback=lambda _s, _a, cb=entry.get("callback"): self._on_extension_menu(cb),
                 )
 
     def _on_extension_menu(self, callback: Any) -> None:
-        """Run one extension menu callback (isolated: errors do not kill the app)."""
         try:
             if callable(callback):
                 callback()
         except Exception as exc:
-            self._show_notice('Расширение', f"Ошибка расширения: {exc}")
+            self._show_notice("Расширение", f"Ошибка расширения: {exc}")
 
     def _rebuild_menu_bar(self) -> None:
-        """Rebuild the menu bar (extension reload after settings, step 16)."""
         if dpg.does_item_exist(self.MENU_BAR_TAG):
             dpg.delete_item(self.MENU_BAR_TAG)
         self._build_menu_bar()
 
     def _build_panels(self) -> None:
-        """Right-side control panel: mailboxes, slot count, quick actions."""
+        """Left control sidebar: actions, slot layout & assignment, mailbox cards."""
         with dpg.window(
-            label=APP_TITLE,
+            label="Управление и ящики",
             tag=self.MAIN_PANEL_TAG,
             no_close=True,
             no_collapse=True,
             no_resize=True,
+            no_move=True,
+            no_bring_to_front_on_focus=True,
         ) as panel:
-            theme.bind(panel, theme.STATUS_BAR_THEME)
+            theme.bind(panel, theme.SLOT_WINDOW_THEME)
 
-            # feed slot count + quick actions
-            with dpg.group(horizontal=True, tag=self.FEEDS_TOOLBAR_TAG):
-                dpg.add_text("Слотов:", color=theme.MUTED)
-                dpg.add_input_int(
-                    tag=self.SLOT_INPUT_TAG,
-                    default_value=self._slot_count,
-                    min_value=1,
-                    max_value=layout.MAX_SLOT_COUNT,
-                    min_clamped=True,
-                    max_clamped=True,
-                    width=76,
-                    callback=self._on_slot_input_changed,
+            with dpg.group(tag=self.FEEDS_TOOLBAR_TAG):
+                # Row 1: Primary action buttons using table for 50/50 fit without overflow
+                with dpg.table(
+                    header_row=False,
+                    borders_innerH=False,
+                    borders_innerV=False,
+                    borders_outerH=False,
+                    borders_outerV=False,
+                    policy=dpg.mvTable_SizingStretchSame,
+                ):
+                    dpg.add_table_column()
+                    dpg.add_table_column()
+                    with dpg.table_row():
+                        with dpg.table_cell():
+                            refresh_btn = dpg.add_button(
+                                label="Обновить все",
+                                width=-1,
+                                callback=self._on_refresh_clicked,
+                            )
+                            theme.bind(refresh_btn, theme.USE_BUTTON_THEME)
+                        with dpg.table_cell():
+                            settings_btn = dpg.add_button(
+                                label="Настройки",
+                                width=-1,
+                                callback=self.open_settings,
+                            )
+                            theme.bind(settings_btn, theme.NOT_USE_BUTTON_THEME)
+                    with dpg.table_row():
+                        with dpg.table_cell():
+                            compose_btn = dpg.add_button(
+                                label="Написать",
+                                width=-1,
+                                callback=self._open_compose_new,
+                            )
+                            theme.bind(compose_btn, theme.ACCENT_BUTTON_THEME)
+                        with dpg.table_cell():
+                            assign_btn = dpg.add_button(
+                                label="Слоты...",
+                                width=-1,
+                                callback=self._open_slot_manager,
+                            )
+                            theme.bind(assign_btn, theme.NOT_USE_BUTTON_THEME)
+
+                dpg.add_spacer(height=2)
+                # Row 2: Slot count + quick presets (1, 2, 4, 6)
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Слотов:", color=theme.MUTED)
+                    dpg.add_input_int(
+                        tag=self.SLOT_INPUT_TAG,
+                        default_value=self._slot_count,
+                        min_value=1,
+                        max_value=layout.MAX_SLOT_COUNT,
+                        min_clamped=True,
+                        max_clamped=True,
+                        width=70,
+                        callback=self._on_slot_input_changed,
+                    )
+                    for preset in (1, 2, 4, 6):
+                        p_btn = dpg.add_button(
+                            label=str(preset),
+                            width=24,
+                            callback=lambda _s, _a, c=preset: self._set_slot_count(c),
+                        )
+                        theme.bind(
+                            p_btn,
+                            theme.ACCENT_BUTTON_THEME
+                            if preset == self._slot_count
+                            else theme.SUBTLE_BUTTON_THEME,
+                        )
+                dpg.add_text(
+                    self._slot_mode_text(),
+                    tag=self.SLOT_MODE_TAG,
+                    color=theme.MUTED,
                 )
-                refresh_btn = dpg.add_button(
-                    label="Обновить все",
-                    callback=self._on_refresh_clicked,
-                )
-                theme.bind(refresh_btn, theme.USE_BUTTON_THEME)
-                settings_btn = dpg.add_button(
-                    label="Настройки",
-                    callback=self.open_settings,
-                )
-                theme.bind(settings_btn, theme.NOT_USE_BUTTON_THEME)
+                theme.bind_font(self.SLOT_MODE_TAG, theme.SMALL_FONT_TAG)
+
             dpg.add_separator()
-
-            # mailbox cards fill the panel above the status box
             with dpg.child_window(
-                height=-78,
+                height=-1,
                 border=False,
                 no_scrollbar=False,
             ):
-                theme.hint("Роль, непрочитанные и видимость в лентах")
-                dpg.add_separator()
+                theme.hint("Ящики, непрочитанные и назначение в слоты")
                 dpg.add_spacer(height=2)
                 dpg.add_group(tag=self.LEFT_LIST_TAG)
 
-            with dpg.child_window(
-                tag=self.STATUS_BOX_TAG,
-                height=62,
-                border=True,
-                no_scrollbar=True,
-            ) as status_box:
-                theme.bind(status_box, theme.STATUS_BAR_THEME)
-                with dpg.group(horizontal=True, tag=self.STATUS_CONN_TAG):
-                    dpg.add_text(
-                        "проверка соединений...",
-                        color=theme.MUTED,
-                    )
-                dpg.add_text("", tag=self.STATUS_TEXT_TAG, color=theme.TEXT, wrap=-1)
+    def _build_status_bar(self) -> None:
+        """Full-width non-overlapping bottom status bar window."""
+        if dpg.does_item_exist(self.STATUS_BOX_TAG):
+            dpg.delete_item(self.STATUS_BOX_TAG)
+        with dpg.window(
+            label="Строка состояния",
+            tag=self.STATUS_BOX_TAG,
+            no_title_bar=True,
+            no_close=True,
+            no_collapse=True,
+            no_resize=True,
+            no_move=True,
+            no_scrollbar=True,
+            no_bring_to_front_on_focus=True,
+        ) as status_box:
+            theme.bind(status_box, theme.STATUS_BAR_THEME)
+            with dpg.group(horizontal=True, tag=self.STATUS_CONN_TAG):
+                dpg.add_text("проверка соединений...", color=theme.MUTED)
+            dpg.add_text("", tag=self.STATUS_TEXT_TAG, color=theme.TEXT, wrap=-1)
+
+    def _slot_mode_text(self) -> str:
+        appearance = getattr(self._controller.config, "appearance", None)
+        custom = list(getattr(appearance, "slot_assignments", []) or [])
+        if custom:
+            return "Назначение: вручную (по слотам)"
+        return "Назначение: авто (по кнопке «В лентах»)"
+
+    def _refresh_slot_mode_label(self) -> None:
+        if dpg.does_item_exist(self.SLOT_MODE_TAG):
+            dpg.set_value(self.SLOT_MODE_TAG, self._slot_mode_text())
 
     # -- Layout & Resize -------------------------------------------------------
 
     def apply_layout(self, width: int, height: int) -> layout.MainLayout:
-        """Compute and apply window positions and sizes for given viewport dimensions."""
+        """Compute and apply non-overlapping positions & sizes for all main zones."""
         ml = layout.compute_main_layout(width, height)
-        menu_h = 30
-        panel_w = self._panel_width(width)
+        layout.apply_rect(self.STATUS_BOX_TAG, ml.status_bar)
+
         if self._panel_visible:
+            panel_w = self._panel_width(width)
+            panel_rect = layout.Rect(
+                x=ml.left.x,
+                y=ml.left.y,
+                width=panel_w,
+                height=ml.left.height,
+            )
             if dpg.does_item_exist(self.MAIN_PANEL_TAG):
                 dpg.configure_item(self.MAIN_PANEL_TAG, show=True)
-            panel_rect = layout.Rect(
-                x=max(0, width - panel_w - 8),
-                y=menu_h + 6,
-                width=panel_w,
-                height=max(320, height - menu_h - 14),
-            )
             layout.apply_rect(self.MAIN_PANEL_TAG, panel_rect)
+            slots_x = panel_rect.right + 10
             slots_area = layout.Rect(
-                x=8,
-                y=menu_h + 8,
-                width=max(120, panel_rect.x - 18),
-                height=max(120, panel_rect.height - 8),
+                x=slots_x,
+                y=ml.feeds_area.y,
+                width=max(160, (ml.status_bar.right) - slots_x),
+                height=ml.feeds_area.height,
             )
         else:
             if dpg.does_item_exist(self.MAIN_PANEL_TAG):
                 dpg.configure_item(self.MAIN_PANEL_TAG, show=False)
             slots_area = layout.Rect(
-                x=8,
-                y=menu_h + 8,
-                width=max(120, width - 24),
-                height=max(120, height - menu_h - 24),
+                x=ml.status_bar.x,
+                y=ml.feeds_area.y,
+                width=ml.status_bar.width,
+                height=ml.feeds_area.height,
             )
         self._layout_feeds(slots_area)
         self._last_layout = ml
         return ml
 
     def _panel_width(self, width: int) -> int:
-        """Control panel width: a third of the screen, clamped to 300..430."""
-        return int(min(430, max(300, width * 0.27)))
+        """Sidebar width: ~25% of viewport, clamped to 250..360px so buttons never clip."""
+        return int(min(360, max(250, width * 0.25)))
 
-    # -- Feeds area (step 7): free slot windows ---------------------------------
+    # -- Feeds area: pinned non-overlapping slot windows -----------------------
 
-    def _layout_feeds(self, area: layout.Rect) -> None:
-        """Auto-fit the free feed slot windows over the given screen area."""
-        if self._store is None:
-            return
-        self._last_slots_area = area
-        rects = layout.compute_slot_rects(self._slot_count, area)
-        self._slot_rects = [(r.x, r.y, r.width, r.height) for r in rects]
-        if self._feeds_view is None:
-            self._create_feeds_view()
-        else:
-            self._feeds_view.set_slot_rects(self._slot_rects)
-
-    def _create_feeds_view(self) -> None:
-        """Create the feed board and view bound to the main window.
-
-        Since step 16 the extension feeds (register_feed) join the
-        board as extra mailboxes served by their providers through the
-        routing store of the controller.
-        """
+    def _all_feed_mailboxes(self) -> tuple[list, FeedStore | None]:
         mailboxes = list(self._controller.config.mailboxes)
         store: FeedStore | None = self._store
         extra_feed_boxes = getattr(self._controller, "extension_feed_mailboxes", None)
@@ -445,48 +471,186 @@ class MailClientApp:
                 if proxy is not None:
                     store = proxy
                 mailboxes = list(mailboxes) + list(extras)
-        # keep the rects in sync with the current slot count: after a
-        # slot-count change the cached rects may describe fewer/more
-        # windows than the new board owns
+        return mailboxes, store
+
+    def _layout_feeds(self, area: layout.Rect) -> None:
+        if self._store is None:
+            return
+        self._last_slots_area = area
+        rects = layout.compute_slot_rects(self._slot_count, area)
+        self._slot_rects = [(r.x, r.y, r.width, r.height) for r in rects]
+        if self._feeds_view is None:
+            self._create_feeds_view()
+        else:
+            self._feeds_view.set_slot_rects(self._slot_rects)
+
+    def _create_feeds_view(self, preserved_filters: Optional[list[dict[str, Any]]] = None) -> None:
+        mailboxes, store = self._all_feed_mailboxes()
         if (
             self._last_slots_area is not None
             and len(self._slot_rects) != self._slot_count
         ):
             rects = layout.compute_slot_rects(self._slot_count, self._last_slots_area)
             self._slot_rects = [(r.x, r.y, r.width, r.height) for r in rects]
+
+        appearance = getattr(self._controller.config, "appearance", None)
+        assignments = list(getattr(appearance, "slot_assignments", []) or [])
+
         self._feed_board = FeedBoard(
             mailboxes,
-            store,
+            store,  # type: ignore[arg-type]
             slots=self._slot_count,
+            assignments=assignments or None,
         )
+        if preserved_filters:
+            for idx, feed in enumerate(self._feed_board.feeds):
+                if idx < len(preserved_filters):
+                    pf = preserved_filters[idx]
+                    feed.set_filter(
+                        text=pf.get("text", ""),
+                        period=pf.get("period"),
+                        category=pf.get("category", ""),
+                    )
+                    if pf.get("sort_column"):
+                        feed.sort_by(pf["sort_column"], pf.get("sort_desc"))
+
         self._feeds_view = FeedsView(
             self._feed_board,
+            all_mailboxes=mailboxes,
             on_refresh=self._on_feeds_refresh_now,
             on_open=self._on_feed_message_open,
             on_delete=self._on_feed_message_delete,
             on_status=lambda text: self.refresh_status_bar(notice=text),
+            on_assign_slot=self._on_assign_slot,
+            on_reset_slots=self._on_reset_slots,
+            on_open_slot_manager=self._open_slot_manager,
         )
         self._feeds_view.build(self.MAIN_PANEL_TAG, self._slot_rects)
         self._feeds_view.refresh()
 
     def _rebuild_feeds(self) -> None:
-        """Recreate the feed board after in_feeds, settings or slot change."""
+        """Recreate the feed board after slot/assignment/settings change."""
         if self._feeds_view is None or self._feed_board is None:
             return
+        preserved = [
+            {
+                "text": feed.text_filter,
+                "period": feed.period,
+                "category": feed.category_filter,
+                "sort_column": feed.sort_column,
+                "sort_desc": feed.sort_desc,
+            }
+            for feed in self._feed_board.feeds
+        ]
         for index in range(len(self._feed_board.feeds) + layout.MAX_SLOT_COUNT):
             tag = f"feeds_slot_{index}"
             if dpg.does_item_exist(tag):
                 dpg.delete_item(tag)
         self._feeds_view = None
         self._feed_board = None
-        self._create_feeds_view()
+        self._create_feeds_view(preserved_filters=preserved)
+        self._refresh_slot_mode_label()
 
     def _after_data_change(self, notice: str | None = None) -> None:
-        """Refresh mailbox list, feeds and status bar after a data change."""
         self.refresh_mailbox_list()
         if self._feeds_view is not None:
             self._feeds_view.refresh()
         self.refresh_status_bar(notice=notice)
+
+    # -- Slot Assignment callbacks ---------------------------------------------
+
+    def _on_assign_slot(self, slot_index: int, logins: list[str]) -> None:
+        """Assign specific mailbox login(s) to ``slot_index``."""
+        assigner = getattr(self._controller, "assign_slot", None)
+        if callable(assigner):
+            assigner(slot_index, logins)
+        else:
+            appearance = getattr(self._controller.config, "appearance", None)
+            if appearance is not None:
+                current = list(getattr(appearance, "slot_assignments", []) or [])
+                if not current:
+                    current = FeedGrid.auto_assignments(
+                        self._controller.config.mailboxes, self._slot_count
+                    )
+                while len(current) < self._slot_count:
+                    current.append([])
+                if 0 <= slot_index < len(current):
+                    current[slot_index] = [l.lower().strip() for l in logins if l.strip()]
+                appearance.slot_assignments = current
+        self.refresh_mailbox_list()
+        self._rebuild_feeds()
+        label = ", ".join(logins) if logins else "пусто"
+        self.refresh_status_bar(notice=f"Слот {slot_index + 1}: {label}")
+
+    def _on_reset_slots(self) -> None:
+        """Reset slot assignments back to automatic distribution."""
+        resetter = getattr(self._controller, "reset_slot_assignments", None)
+        if callable(resetter):
+            resetter()
+        else:
+            appearance = getattr(self._controller.config, "appearance", None)
+            if appearance is not None:
+                appearance.slot_assignments = []
+        self.refresh_mailbox_list()
+        self._rebuild_feeds()
+        self.refresh_status_bar(notice="Слоты: включено автораспределение")
+
+    def _open_slot_manager(self) -> None:
+        """Open the modal Slot Assignment Manager dialog."""
+        mailboxes, _store = self._all_feed_mailboxes()
+        appearance = getattr(self._controller.config, "appearance", None)
+        assignments = list(getattr(appearance, "slot_assignments", []) or [])
+        self._slots_win = SlotsWindow(
+            mailboxes,
+            slots=self._slot_count,
+            assignments=assignments,
+            on_apply=self._on_slots_manager_applied,
+        )
+        self._slots_win.show()
+
+    def _on_slots_manager_applied(self, slots: int, assignments: list[list[str]]) -> None:
+        new_slots = int(min(layout.MAX_SLOT_COUNT, max(1, int(slots))))
+        setter = getattr(self._controller, "set_slot_assignments", None)
+        if callable(setter):
+            setter(assignments, slots=new_slots)
+        else:
+            appearance = getattr(self._controller.config, "appearance", None)
+            if appearance is not None:
+                appearance.slots = new_slots
+                appearance.slot_assignments = [list(s) for s in assignments]
+        self._slot_count = new_slots
+        if dpg.does_item_exist(self.SLOT_INPUT_TAG):
+            dpg.set_value(self.SLOT_INPUT_TAG, new_slots)
+        self.refresh_mailbox_list()
+        self._rebuild_feeds()
+        w, h = layout.screen_size()
+        self.apply_layout(w, h)
+        notice = (
+            "Слоты: автораспределение"
+            if not assignments
+            else f"Назначение слотов обновлено ({new_slots})"
+        )
+        self.refresh_status_bar(notice=notice)
+
+    def _mailbox_slot_indices(self, login: str) -> list[int]:
+        """Return 1-based slot numbers where ``login`` is currently displayed."""
+        key = login.lower().strip()
+        if self._feed_board is not None:
+            return [
+                idx + 1
+                for idx, feed in enumerate(self._feed_board.feeds)
+                if any(mb.login.lower().strip() == key for mb in feed.mailboxes)
+            ]
+        appearance = getattr(self._controller.config, "appearance", None)
+        assignments = list(getattr(appearance, "slot_assignments", []) or [])
+        if assignments:
+            return [
+                idx + 1
+                for idx, slot in enumerate(assignments[: self._slot_count])
+                if key in [s.lower().strip() for s in slot]
+            ]
+        auto = FeedGrid.auto_assignments(self._controller.config.mailboxes, self._slot_count)
+        return [idx + 1 for idx, slot in enumerate(auto) if key in slot]
 
     # -- Feed callbacks (step 7/8 -> controller) --------------------------------
 
@@ -505,10 +669,14 @@ class MailClientApp:
             self.refresh_status_bar(notice=f"письмо {row.uid} не найдено в кэше")
             return
         rect = layout.dialog_rect(
-            *layout.screen_size(), width_ratio=0.62, height_ratio=0.74, min_w=640, min_h=460
+            *layout.screen_size(),
+            width_ratio=0.64,
+            height_ratio=0.76,
+            min_w=640,
+            min_h=460,
         )
         actions = MessageActions(
-            mark_read=self._controller.mark_read_message,
+            mark_read=self._on_message_mark_read,
             delete_message=self._on_message_deleted,
             save_eml=self._controller.save_eml,
             copy_text=self._copy_text,
@@ -522,34 +690,57 @@ class MailClientApp:
         self._message_window.show(message)
         self._after_data_change()
 
+    def _on_message_mark_read(self, mailbox: str, uid: str, read: bool) -> None:
+        self._controller.mark_read_message(mailbox, uid, read)
+        self._after_data_change()
+
     def _on_message_deleted(self, mailbox: str, uid: str) -> None:
         notice = self._controller.delete_message_on_server(mailbox, uid)
         self._after_data_change(notice)
 
     def _cached_message(self, mailbox: str, uid: str) -> dict | None:
         """One cached message dict by (mailbox, uid), or None."""
-        try:
-            rows = self._store.get_messages(mailbox)  # type: ignore[union-attr]
-        except Exception:
-            return None
-        for item in rows:
-            if str(item.get('uid', "")) == str(uid):
-                return item
+        stores: list[Any] = []
+        if self._store is not None:
+            stores.append(self._store)
+        ext_store_fn = getattr(self._controller, "extension_feed_store", None)
+        if callable(ext_store_fn):
+            ext_store = ext_store_fn()
+            if ext_store is not None and ext_store is not self._store:
+                stores.append(ext_store)
+        for st in stores:
+            try:
+                rows = st.get_messages(mailbox)
+            except Exception:
+                continue
+            for item in rows:
+                if str(item.get("uid", "")) == str(uid):
+                    return item
         return None
 
     def _copy_text(self, text: str) -> None:
-        """Copy the message text to the clipboard."""
         try:
             dpg.set_clipboard_text(text)
+            self.refresh_status_bar(notice="текст письма скопирован в буфер")
         except Exception:
             pass
 
     # -- Compose dialog (step 8) -------------------------------------------------
 
+    def _open_compose_new(self) -> None:
+        """Open a blank compose dialog for writing a new message."""
+        mailboxes = list(self._controller.config.mailboxes)
+        sender = mailboxes[0].login if mailboxes else ""
+        self._open_reply(ComposeDraft(sender=sender))
+
     def _open_reply(self, draft: Any) -> None:
         """Open the compose dialog (step 8) prefilled with a reply draft."""
         rect = layout.dialog_rect(
-            *layout.screen_size(), width_ratio=0.55, height_ratio=0.62, min_w=560, min_h=380
+            *layout.screen_size(),
+            width_ratio=0.58,
+            height_ratio=0.68,
+            min_w=560,
+            min_h=420,
         )
         model = ComposeModel(ComposeActions(send=self._send_reply))
         self._compose_window = ComposeWindow(
@@ -563,25 +754,24 @@ class MailClientApp:
         result = self._controller.send_reply(sender, recipient, subject, body)
         accepted = bool(getattr(result, "accepted", True))
         self.refresh_status_bar(
-            notice="письмо отправлено" if accepted else 'отправка не принята сервером'
+            notice="письмо отправлено" if accepted else "отправка не принята сервером"
         )
         return result
 
     def _on_open_stats(self) -> None:
-        """Open the statistics window (step 10) for one mailbox or all."""
         provider = getattr(self._controller, "stats_summary", None)
         if not callable(provider):
-            self._show_notice(
-                "Статистика",
-                "Статистика доступна, когда хранилище подключено.",
-            )
+            self._show_notice("Статистика", "Статистика доступна, когда хранилище подключено.")
             return
         rect = layout.dialog_rect(
-            *layout.screen_size(), width_ratio=0.7, height_ratio=0.82, min_w=760, min_h=560
+            *layout.screen_size(),
+            width_ratio=0.74,
+            height_ratio=0.84,
+            min_w=720,
+            min_h=520,
         )
         model = StatsModel(self._controller.config.mailboxes, provider)
         exporter = getattr(self._controller, "export_stats_csv", None)
-        # step 16: extension exporters join CSV in the format combo
         formats_provider = getattr(self._controller, "stats_export_formats", None)
         exporters = formats_provider() if callable(formats_provider) else None
         if not exporters:
@@ -596,16 +786,16 @@ class MailClientApp:
         self._stats_window.show()
 
     def _on_open_cleanup(self) -> None:
-        """Open the cleanup dialog (step 11): manual and auto cleanup."""
         runner = getattr(self._controller, "run_cleanup", None)
         if not callable(runner):
-            self._show_notice(
-                "Очистка",
-                "Очистка доступна, когда хранилище подключено.",
-            )
+            self._show_notice("Очистка", "Очистка доступна, когда хранилище подключено.")
             return
         rect = layout.dialog_rect(
-            *layout.screen_size(), width_ratio=0.5, height_ratio=0.62, min_w=520, min_h=420
+            *layout.screen_size(),
+            width_ratio=0.54,
+            height_ratio=0.72,
+            min_w=540,
+            min_h=460,
         )
         cleanup_cfg = getattr(self._controller, "cleanup_settings", None)
         days = getattr(cleanup_cfg, "older_than_days", 30) if cleanup_cfg is not None else 30
@@ -624,16 +814,16 @@ class MailClientApp:
         self._cleanup_window.show()
 
     def _on_open_llm(self) -> None:
-        """Open the LLM dialog (step 12): connection, analysis, reclassification."""
         analyzer = getattr(self._controller, "analyze_mailbox", None)
         if not callable(analyzer):
-            self._show_notice(
-                "LLM",
-                "LLM-анализ доступен при подключённом хранилище.",
-            )
+            self._show_notice("LLM", "LLM-анализ доступен при подключённом хранилище.")
             return
         rect = layout.dialog_rect(
-            *layout.screen_size(), width_ratio=0.52, height_ratio=0.66, min_w=560, min_h=440
+            *layout.screen_size(),
+            width_ratio=0.56,
+            height_ratio=0.72,
+            min_w=560,
+            min_h=460,
         )
         actions = LlmActions(
             healthcheck=self._controller.llm_healthcheck,
@@ -652,16 +842,16 @@ class MailClientApp:
         self._llm_window.show()
 
     def _on_open_log(self) -> None:
-        """Open the journal window (step 15): recent MySQL log records."""
         provider = getattr(self._controller, "dblog_recent", None)
         if not callable(provider):
-            self._show_notice(
-                "Журнал",
-                "Журнал работы доступен с контроллером шага 15.",
-            )
+            self._show_notice("Журнал", "Журнал работы доступен с контроллером шага 15.")
             return
         rect = layout.dialog_rect(
-            *layout.screen_size(), width_ratio=0.66, height_ratio=0.72, min_w=680, min_h=460
+            *layout.screen_size(),
+            width_ratio=0.68,
+            height_ratio=0.74,
+            min_w=660,
+            min_h=460,
         )
         actions = LogActions(
             provider=provider,
@@ -681,7 +871,7 @@ class MailClientApp:
     # -- Dynamic data refresh --------------------------------------------------
 
     def refresh_mailbox_list(self) -> None:
-        """Redraw the left mailbox list from current controller config and unread counts."""
+        """Redraw the sidebar mailbox cards with unread counts and slot badges."""
         if not dpg.does_item_exist(self.LEFT_LIST_TAG):
             return
         dpg.delete_item(self.LEFT_LIST_TAG, children_only=True)
@@ -691,57 +881,84 @@ class MailClientApp:
 
         if not cfg.mailboxes:
             theme.hint(
-                "нет настроенных ящиков. Добавьте их в меню 'Настройки' "
-                "или в меню 'Ящики'.",
+                "Нет настроенных ящиков. Добавьте их в «Настройки» или в меню «Ящики».",
                 parent=self.LEFT_LIST_TAG,
-                wrap=240,
+                wrap=220,
             )
             return
+
+        slot_choices = [f"Слот {i + 1}" for i in range(self._slot_count)]
 
         for mb in cfg.mailboxes:
             unread = int(counts.get(mb.login, 0))
             role_col = theme.role_color(mb.role)
+            assigned_slots = self._mailbox_slot_indices(mb.login)
+            if assigned_slots:
+                slot_badge = "Слот: " + ", ".join(str(s) for s in assigned_slots)
+                slot_col = theme.ACCENT
+            else:
+                slot_badge = "Не в слотах"
+                slot_col = theme.MUTED
+
             with dpg.child_window(
                 parent=self.LEFT_LIST_TAG,
-                height=88,
+                height=104,
                 border=True,
                 no_scrollbar=True,
             ) as card:
                 theme.bind(card, theme.CARD_THEME)
                 with dpg.group(horizontal=True):
-                    title_id = dpg.add_text(mb.title or mb.login, color=role_col)
+                    dpg.add_text("●", color=role_col)
+                    title_id = dpg.add_text(mb.title or mb.login, color=theme.TEXT)
                     theme.bind_font(title_id, theme.HEADER_FONT_TAG)
                 with dpg.group(horizontal=True):
                     login_id = dpg.add_text(mb.login, color=theme.MUTED)
                     theme.bind_font(login_id, theme.SMALL_FONT_TAG)
                     role_id = dpg.add_text(f"[{theme.role_label(mb.role)}]", color=role_col)
                     theme.bind_font(role_id, theme.SMALL_FONT_TAG)
+                    slot_id = dpg.add_text(f"• {slot_badge}", color=slot_col)
+                    theme.bind_font(slot_id, theme.SMALL_FONT_TAG)
                 with dpg.group(horizontal=True):
                     unread_color = theme.WARN if unread > 0 else theme.MUTED
                     unread_text = (
-                        f"Непрочитано: {unread}" if unread > 0 else 'Все прочитаны'
+                        f"Непрочитано: {unread}" if unread > 0 else "Все прочитаны"
                     )
                     dpg.add_text(unread_text, color=unread_color)
-                    btn_label = 'В лентах' if mb.in_feeds else 'Скрыт'
+                with dpg.group(horizontal=True):
+                    btn_label = "В лентах" if mb.in_feeds else "Скрыт"
                     btn_id = dpg.add_button(
                         label=btn_label,
-                        width=96,
+                        width=90,
                         callback=lambda _s, _a, login=mb.login: self._on_toggle_feed(login),
                     )
                     theme.bind(
                         btn_id,
                         theme.USE_BUTTON_THEME if mb.in_feeds else theme.NOT_USE_BUTTON_THEME,
                     )
+                    current_slot_val = (
+                        f"Слот {assigned_slots[0]}" if assigned_slots else "В слот..."
+                    )
+                    dpg.add_combo(
+                        items=slot_choices,
+                        default_value=current_slot_val,
+                        width=-1,
+                        callback=lambda _s, val, login=mb.login: self._on_quick_mailbox_to_slot(
+                            login, str(val)
+                        ),
+                    )
             dpg.add_spacer(parent=self.LEFT_LIST_TAG, height=2)
 
-    def render_connection_status(self, results: Any) -> None:
-        """Colored connection row in the status bar (step 17).
+    def _on_quick_mailbox_to_slot(self, login: str, slot_label: str) -> None:
+        if not slot_label.startswith("Слот "):
+            return
+        try:
+            slot_idx = int(slot_label.split()[1]) - 1
+        except (IndexError, ValueError):
+            return
+        self._on_assign_slot(slot_idx, [login])
 
-        Renders 'SMTP OK', 'POP3 OK', 'LLM ON' in green (or 'OFF' in
-        red / muted-ON for a service that answers but is switched off
-        in the settings). ``results`` is a list of CheckResult-like
-        objects produced by the background checker of the controller.
-        """
+    def render_connection_status(self, results: Any) -> None:
+        """Colored connection row in the bottom status bar."""
         if not dpg.does_item_exist(self.STATUS_CONN_TAG):
             return
         dpg.delete_item(self.STATUS_CONN_TAG, children_only=True)
@@ -779,7 +996,6 @@ class MailClientApp:
         else:
             parts.append(f"писем: {total}")
         parts.append(f"до следующей выборки {next_s} с")
-        # step 15: short journal state in the status bar
         dblog_text = getattr(self._controller, "dblog_status_text", None)
         if callable(dblog_text):
             parts.append(dblog_text())
@@ -797,26 +1013,19 @@ class MailClientApp:
         self._after_data_change(msg)
 
     def _on_toggle_mailboxes_panel(self) -> None:
-        """Show/hide the right-side control panel."""
         self._panel_visible = not self._panel_visible
         w, h = layout.screen_size()
         self.apply_layout(w, h)
 
     def _on_add_mailbox_row(self) -> None:
-        """Menu 'Ящики': add one empty mailbox row to the config table.
-
-        The row carries no content (empty password, no title beyond the
-        login, hidden from the feeds until configured in the settings).
-        """
         adder = getattr(self._controller, "add_mailbox_row", None)
         if not callable(adder):
-            self._show_notice('Ящики', 'Добавление ящиков доступно с основным контроллером.')
+            self._show_notice("Ящики", "Добавление ящиков доступно с основным контроллером.")
             return
         notice = adder()
         self._after_data_change(notice)
 
     def _on_autoregister_mailboxes(self) -> None:
-        """Menu 'Ящики': auto-register the special-function DB mailboxes."""
         runner = getattr(self._controller, "autoregister_db_mailboxes", None)
         if not callable(runner):
             self._show_notice(
@@ -827,8 +1036,7 @@ class MailClientApp:
         notice = runner()
         self._after_data_change(notice)
 
-    def _on_slot_input_changed(self, sender, app_data) -> None:
-        """Slot count input on the panel: apply, save and re-layout."""
+    def _on_slot_input_changed(self, _sender: Any, _app_data: Any) -> None:
         try:
             count = int(dpg.get_value(self.SLOT_INPUT_TAG))
         except (TypeError, ValueError):
@@ -836,7 +1044,6 @@ class MailClientApp:
         self._set_slot_count(count)
 
     def _set_slot_count(self, count: int) -> None:
-        """Switch the number of visible feed slots and rebuild the feeds."""
         count = int(min(layout.MAX_SLOT_COUNT, max(1, int(count))))
         if count == self._slot_count:
             return
@@ -847,16 +1054,16 @@ class MailClientApp:
         if callable(saver):
             saver(count)
         self._rebuild_feeds()
+        self.refresh_mailbox_list()
         w, h = layout.screen_size()
         self.apply_layout(w, h)
 
     def _on_toggle_feed(self, login: str) -> None:
         self._controller.toggle_mailbox_in_feeds(login)
-        self.refresh_mailbox_list()
         self._rebuild_feeds()
+        self.refresh_mailbox_list()
 
     def open_settings(self) -> None:
-        """Open the modal Settings dialog for all configuration sections."""
         test_mysql = getattr(self._controller, "dblog_healthcheck_from_dict", None)
         test_server = getattr(self._controller, "server_checks_from_dict", None)
         test_llm = getattr(self._controller, "llm_checks_from_dict", None)
@@ -875,18 +1082,20 @@ class MailClientApp:
 
     def _on_settings_saved(self, new_config: Config) -> None:
         self._controller.apply_settings(new_config)
-        # appearance: the slot count may have changed on the appearance tab
         appearance = getattr(new_config, "appearance", None)
         new_slots = int(getattr(appearance, "slots", self._slot_count))
         if new_slots != self._slot_count:
             self._slot_count = int(min(layout.MAX_SLOT_COUNT, max(1, new_slots)))
             if dpg.does_item_exist(self.SLOT_INPUT_TAG):
                 dpg.set_value(self.SLOT_INPUT_TAG, self._slot_count)
-        # step 16: the extensions may have been (re)loaded -> rebuild the menu
         self._rebuild_menu_bar()
         self._rebuild_feeds()
         w, h = layout.screen_size()
         self.apply_layout(w, h)
+        conn_checks = getattr(self._controller, "start_connection_checks", None)
+        if callable(conn_checks):
+            conn_checks()
+            self._last_conn_check = time.monotonic()
         self._after_data_change("Настройки сохранены")
 
     def _show_notice(self, title: str, text: str) -> None:
@@ -898,10 +1107,11 @@ class MailClientApp:
             modal=True,
             no_collapse=True,
             no_resize=True,
-            width=420,
-            height=150,
+            width=440,
+            height=165,
         ):
-            dpg.add_text(text, wrap=390)
+            dpg.add_text(text, wrap=410)
+            dpg.add_spacer(height=4)
             dpg.add_separator()
             close_btn = dpg.add_button(
                 label="Закрыть",
@@ -911,4 +1121,4 @@ class MailClientApp:
                 else None,
             )
             theme.bind(close_btn, theme.NOT_USE_BUTTON_THEME)
-        layout.center_on_screen(self.NOTICE_POPUP_TAG, 420, 150)
+        layout.center_on_screen(self.NOTICE_POPUP_TAG, 440, 165)

@@ -186,22 +186,24 @@ class MessageWindow:
     def show(self, message: Mapping[str, Any]) -> None:
         """Open the window for one cached message."""
         import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
-        from p_mail_client.ui import theme
+        from p_mail_client.ui import layout, theme
 
-        self._message = message
+        self._message = dict(message)
         if dpg.does_item_exist(self._tag):
             dpg.delete_item(self._tag)
-        x, y, w, h = self._rect
+        clamped = layout.clamp_rect(layout.Rect(*self._rect))
+        x, y, w, h = clamped.x, clamped.y, clamped.width, clamped.height
         with dpg.window(
             tag=self._tag,
-            label=str(message.get("subject", "") or "(без темы)"),
+            label=str(self._message.get("subject", "") or "(без темы)"),
             modal=True,
+            no_collapse=True,
             pos=(x, y),
             width=w,
             height=h,
         ):
             # Keep header texts as direct children of message_window for layout & tests
-            for label, value in format_headers(message):
+            for label, value in format_headers(self._message):
                 if label == "Тема":
                     subj_id = dpg.add_text(f"{label}: {value}", color=theme.TEXT, wrap=max(200, w - 40))
                     theme.bind_font(subj_id, theme.HEADER_FONT_TAG)
@@ -210,52 +212,73 @@ class MessageWindow:
             dpg.add_spacer(height=4)
             with dpg.child_window(height=-52, border=True) as body_box:
                 theme.bind(body_box, theme.CARD_THEME)
-                for line in wrap_text(str(message.get("body", "") or "")):
-                    dpg.add_text(line, color=theme.TEXT)
+                body_text = str(self._message.get("body", "") or "")
+                dpg.add_text(body_text or "(пустое письмо)", color=theme.TEXT, wrap=max(220, w - 60))
             dpg.add_spacer(height=4)
+            read_label = (
+                "Непрочитано" if self._message.get("is_read") else "Прочитано"
+            )
             with dpg.group(horizontal=True):
                 reply_btn = dpg.add_button(
                     label="Ответить",
                     callback=lambda: self._view.reply(self._message, self._sender),
                 )
                 theme.bind(reply_btn, theme.ACCENT_BUTTON_THEME)
-                toggle_btn = dpg.add_button(
-                    label="Прочитано/непрочитано",
-                    callback=lambda: self._view.toggle_read(self._message),
+                self._toggle_btn = dpg.add_button(
+                    label=read_label,
+                    callback=lambda: self._on_toggle_read(dpg),
                 )
-                theme.bind(toggle_btn, theme.NOT_USE_BUTTON_THEME)
+                theme.bind(self._toggle_btn, theme.NOT_USE_BUTTON_THEME)
                 copy_btn = dpg.add_button(
-                    label="Копировать текст",
+                    label="Копировать",
                     callback=lambda: self._view.copy(self._message),
                 )
                 theme.bind(copy_btn, theme.NOT_USE_BUTTON_THEME)
                 save_btn = dpg.add_button(
-                    label="Сохранить в .eml",
+                    label="В .eml",
                     callback=lambda: self._save_dialog(dpg),
                 )
                 theme.bind(save_btn, theme.NOT_USE_BUTTON_THEME)
                 del_btn = dpg.add_button(
-                    label="Удалить на сервере",
+                    label="Удалить",
                     callback=lambda: self._confirm_delete(dpg),
                 )
                 theme.bind(del_btn, theme.DANGER_BUTTON_THEME)
+                close_btn = dpg.add_button(
+                    label="Закрыть",
+                    callback=lambda: dpg.configure_item(self._tag, show=False),
+                )
+                theme.bind(close_btn, theme.SUBTLE_BUTTON_THEME)
+
+    def _on_toggle_read(self, dpg) -> None:
+        new_state = self._view.toggle_read(self._message)
+        if isinstance(self._message, dict):
+            self._message["is_read"] = new_state
+        if hasattr(self, "_toggle_btn") and dpg.does_item_exist(self._toggle_btn):
+            dpg.configure_item(
+                self._toggle_btn,
+                label="Непрочитано" if new_state else "Прочитано",
+            )
 
     def _confirm_delete(self, dpg) -> None:
         """Ask for a confirmation before DELE; the view does the rest."""
-        from p_mail_client.ui import theme
+        from p_mail_client.ui import layout, theme
 
         subject = str(self._message.get("subject", "") or "(без темы)")
         tag = f"{self._tag}_confirm"
         if dpg.does_item_exist(tag):
             dpg.delete_item(tag)
+        pos_rect = layout.center_on_screen(tag, 440, 165) if False else layout.clamp_rect(
+            layout.Rect(self._rect[0] + 60, self._rect[1] + 60, 440, 165)
+        )
         with dpg.window(
             tag=tag,
             label="Подтверждение удаления",
             modal=True,
             no_resize=True,
-            pos=(self._rect[0] + 60, self._rect[1] + 60),
-            width=440,
-            height=155,
+            pos=pos_rect.as_pos(),
+            width=pos_rect.width,
+            height=pos_rect.height,
         ):
             dpg.add_text(f"Удалить письмо \"{subject}\" на сервере?", wrap=405)
             dpg.add_spacer(height=4)

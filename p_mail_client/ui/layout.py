@@ -140,9 +140,9 @@ def compute_main_layout(
     width: int,
     height: int,
     *,
-    menu_height: int = 30,
-    status_height: int = 38,
-    padding: int = 12,
+    menu_height: int = 28,
+    status_height: int = 52,
+    padding: int = 10,
     gap: int = 10,
     left_ratio: float = 0.25,
 ) -> MainLayout:
@@ -210,6 +210,28 @@ def feed_layout(area: Rect, count: int = 4, *, gap: int = 8) -> list[Rect]:
     ]
 
 
+def clamp_rect(
+    rect: Rect,
+    screen_w: int | None = None,
+    screen_h: int | None = None,
+    *,
+    margin: int = 8,
+    top_margin: int = 32,
+) -> Rect:
+    """Clamp ``rect`` so it stays completely inside the viewport."""
+    if screen_w is None or screen_h is None:
+        cur_w, cur_h = screen_size()
+        screen_w = cur_w if screen_w is None else screen_w
+        screen_h = cur_h if screen_h is None else screen_h
+    max_w = max(200, int(screen_w) - 2 * margin)
+    max_h = max(160, int(screen_h) - top_margin - margin)
+    w = min(max(120, rect.width), max_w)
+    h = min(max(100, rect.height), max_h)
+    x = max(margin, min(rect.x, int(screen_w) - margin - w))
+    y = max(top_margin, min(rect.y, int(screen_h) - margin - h))
+    return Rect(x=x, y=y, width=w, height=h)
+
+
 def dialog_rect(
     screen_w: int | None = None,
     screen_h: int | None = None,
@@ -230,9 +252,9 @@ def dialog_rect(
     w = max(min_w, min(max_w, int(round(screen_w * width_ratio))))
     h = max(min_h, min(max_h, int(round(screen_h * height_ratio))))
     w = min(w, max(200, screen_w - 24))
-    h = min(h, max(200, screen_h - 24))
-    x = max(0, (screen_w - w) // 2)
-    y = max(0, (screen_h - h) // 2)
+    h = min(h, max(180, screen_h - 44))
+    x = max(12, (screen_w - w) // 2)
+    y = max(32, (screen_h - h) // 2)
     return Rect(x=x, y=y, width=w, height=h)
 
 

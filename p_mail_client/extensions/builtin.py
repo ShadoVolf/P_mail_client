@@ -132,34 +132,46 @@ def open_window() -> None:
     """Open the «Дозор» window: rules, alerts, add/remove, save."""
     import dearpygui.dearpygui as dpg  # lazy: the module works without dpg
 
-    from p_mail_client.ui import theme
+    from p_mail_client.ui import layout, theme
 
     if dpg.does_item_exist(WINDOW_TAG):
         dpg.delete_item(WINDOW_TAG)
 
+    rect = layout.dialog_rect(
+        width_ratio=0.58,
+        height_ratio=0.72,
+        min_w=540,
+        min_h=480,
+    )
     with dpg.window(
         tag=WINDOW_TAG,
         label="Дозор: правила и уведомления",
-        width=640,
-        height=460,
+        width=rect.width,
+        height=rect.height,
         no_collapse=True,
-        pos=(120, 90),
+        pos=rect.as_pos(),
     ):
         theme.section("Правила наблюдения")
         theme.hint(
             "Пустое поле — подходит всё. Совпадение без учёта регистра "
             "(часть адреса отправителя / темы письма).",
-            wrap=600,
+            wrap=max(220, rect.width - 56),
         )
-        dpg.add_input_text(
-            label="Отправитель содержит",
-            tag=f"{WINDOW_TAG}_from",
-            width=260,
+        theme.field(
+            "Отправитель содержит",
+            lambda _row: dpg.add_input_text(
+                tag=f"{WINDOW_TAG}_from",
+                width=-1,
+            ),
+            label_width=165,
         )
-        dpg.add_input_text(
-            label="Тема содержит",
-            tag=f"{WINDOW_TAG}_subject",
-            width=260,
+        theme.field(
+            "Тема содержит",
+            lambda _row: dpg.add_input_text(
+                tag=f"{WINDOW_TAG}_subject",
+                width=-1,
+            ),
+            label_width=165,
         )
         with dpg.group(horizontal=True):
             add_btn = dpg.add_button(label="Добавить правило", callback=_on_add_rule)
@@ -169,24 +181,38 @@ def open_window() -> None:
         dpg.add_separator()
 
         theme.section("Правила (действующие)")
-        with dpg.table(
-            tag=f"{WINDOW_TAG}_rules",
-            header_row=True,
-            policy=dpg.mvTable_SizingStretchProp,
-            resizable=True,
-        ):
-            dpg.add_table_column(label="Отправитель содержит")
-            dpg.add_table_column(label="Тема содержит")
-            dpg.add_table_column(label="")
-        _rebuild_rules_table(dpg)
+        with dpg.child_window(height=145, border=True) as rules_box:
+            theme.bind(rules_box, theme.CARD_THEME)
+            with dpg.table(
+                tag=f"{WINDOW_TAG}_rules",
+                header_row=True,
+                policy=dpg.mvTable_SizingStretchProp,
+                resizable=True,
+                borders_innerH=True,
+                scrollY=True,
+            ):
+                dpg.add_table_column(label="Отправитель содержит", init_width_or_weight=0.45)
+                dpg.add_table_column(label="Тема содержит", init_width_or_weight=0.45)
+                dpg.add_table_column(label="", width_fixed=True, init_width_or_weight=84)
+            _rebuild_rules_table(dpg)
 
         dpg.add_separator()
         theme.section("Последние уведомления")
-        with dpg.child_window(tag=f"{WINDOW_TAG}_alerts", height=140, border=True):
+        with dpg.child_window(tag=f"{WINDOW_TAG}_alerts", height=-48, border=True) as alerts_box:
+            theme.bind(alerts_box, theme.CARD_THEME)
             if not ALERTS:
-                theme.hint("уведомлений пока нет", wrap=560)
+                theme.hint("уведомлений пока нет", wrap=max(220, rect.width - 80))
             for text in list(ALERTS):
-                dpg.add_text(text, wrap=560)
+                dpg.add_text(text, wrap=max(220, rect.width - 80))
+        dpg.add_spacer(height=4)
+        close_btn = dpg.add_button(
+            label="Закрыть",
+            width=110,
+            callback=lambda _row: dpg.delete_item(WINDOW_TAG)
+            if dpg.does_item_exist(WINDOW_TAG)
+            else None,
+        )
+        theme.bind(close_btn, theme.NOT_USE_BUTTON_THEME)
 
 
 def _rebuild_rules_table(dpg) -> None:

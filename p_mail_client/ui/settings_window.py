@@ -100,6 +100,9 @@ def config_to_form_dict(cfg: Config) -> dict[str, Any]:
         },
         "appearance": {
             'slots': int(getattr(cfg.appearance, 'slots', 4)),
+            'slot_assignments': [
+                list(slot) for slot in (getattr(cfg.appearance, 'slot_assignments', []) or [])
+            ],
         },
     }
 
@@ -150,6 +153,13 @@ class SettingsWindow:
         self._mailboxes_data: list[dict[str, Any]] = list(form["mailboxes"])
         self._templates_data: list[dict[str, Any]] = list(form["templates"])
         self._appearance_slots: int = int(form.get('appearance', {}).get('slots', 4))
+        self._slot_assignments: list[list[str]] = [
+            list(s) for s in (form.get('appearance', {}).get('slot_assignments', []) or [])
+        ]
+        self._slot_assign_combos: list[int | str] = []
+        self._slot_assign_container: str = f"{tag}_slot_assign_list"
+        self._slot_mode_label_tag: str = f"{tag}_slot_mode_label"
+        self._appearance_tab_tag: str = f"{tag}_appearance_tab"
         # step 16: prefilled with the extensions discovered by the loader
         # so the user only flips the checkboxes
         enabled_map: dict[str, bool] = dict(form['extensions']['enabled'])
@@ -176,7 +186,9 @@ class SettingsWindow:
         if dpg.does_item_exist(self._tag):
             dpg.delete_item(self._tag)
 
-        rect = layout.dialog_rect()
+        rect = layout.dialog_rect(
+            *layout.screen_size(), width_ratio=0.76, height_ratio=0.84, min_w=680, min_h=500
+        )
         with dpg.window(
             label="Настройки Mail Morion Client",
             tag=self._tag,
@@ -196,7 +208,7 @@ class SettingsWindow:
             )
 
             with dpg.child_window(height=-48, border=False):
-                with dpg.tab_bar():
+                with dpg.tab_bar(callback=lambda _s, app_data: self._on_tab_changed(app_data)):
                     self._build_server_tab()
                     self._build_mailboxes_tab()
                     self._build_fetch_tab()
@@ -561,6 +573,7 @@ class SettingsWindow:
         skipped. The rows land in the form table: press 'Сохранить и
         применить' to write them into config.json.
         """
+        self._sync_mailboxes_from_widgets()
         if self._on_fetch_db_mailboxes is None:
             self._set_db_hint("авторегистрация недоступна (контроллер)")
             return
@@ -712,25 +725,195 @@ class SettingsWindow:
             dpg.add_group(tag=self._llm_test_tag, show=False)
 
     def _build_appearance_tab(self) -> None:
-        with dpg.tab(label="Вид"):
-            theme.section("Внешний вид: слоты на столе")
+        with dpg.tab(label="Вид и слоты", tag=self._appearance_tab_tag):
+            theme.section("Внешний вид и назначение слотов")
             theme.hint(
-                "Количество свободных окон-слотов с лентами писем. Размеры "
-                "слотов подгоняются автоматически под размещение на текущем "
-                "экране (рядом с панелью справа)."
+                "Количество слотов с лентами писем (1..12). Слоты выстраиваются "
+                "в неперекрывающуюся сетку и автоматически подгоняются под размер окна."
             )
-            self._appearance_fields["slots"] = theme.field(
-                "Количество слотов (1..12)",
-                lambda p: dpg.add_input_int(
-                    default_value=self._appearance_slots,
-                    min_value=1,
-                    max_value=12,
-                    min_clamped=True,
-                    max_clamped=True,
-                    width=110,
-                    parent=p,
-                ),
+            with dpg.group(horizontal=True):
+                self._appearance_fields["slots"] = theme.field(
+                    "Количество слотов (1..12)",
+                    lambda p: dpg.add_input_int(
+                        default_value=self._appearance_slots,
+                        min_value=1,
+                        max_value=12,
+                        min_clamped=True,
+                        max_clamped=True,
+                        width=110,
+                        callback=lambda _s, v: self._on_appearance_slots_changed(v),
+                        parent=p,
+                    ),
+                )
+                auto_btn = dpg.add_button(
+                    label="Автораспределение",
+                    callback=self._on_appearance_auto_reset,
+                )
+                theme.bind(auto_btn, theme.USE_BUTTON_THEME)
+            mode_text = (
+                "Режим: вручную (назначение по слотам)"
+                if self._slot_assignments
+                else "Режим: авто (по флагу «В лентах»)"
             )
+            dpg.add_text(
+                mode_text,
+                tag=self._slot_mode_label_tag,
+                color=theme.ACCENT if self._slot_assignments else theme.OK,
+            )
+            dpg.add_separator()
+            theme.section("Назначение ящиков по слотам")
+            theme.hint(
+                "Для сложного выбора нескольких ящиков в один слот также доступна кнопка "
+                "«Слоты...» в боковой панели или выпадающий список прямо в шапке каждого слота."
+            )
+            with dpg.child_window(
+                tag=self._slot_assign_container,
+                height=-4,
+                border=False,
+            ):
+                self._render_slot_assignments()
+
+    def _slot_option_labels(self) -> tuple[list[str], dict[str, list[str]], dict[str, str]]:
+        self._sync_mailboxes_from_widgets()
+        items = ["Авто (по порядку)", "(пусто)", "Сводная (все в лентах)"]
+        active = [
+            str(m.get("login", "")).strip().lower()
+            for m in self._mailboxes_data
+            if m.get("in_feeds") and str(m.get("login", "")).strip()
+        ]
+        if not active:
+            active = [
+                str(m.get("login", "")).strip().lower()
+                for m in self._mailboxes_data
+                if str(m.get("login", "")).strip()
+            ]
+        mapping: dict[str, list[str]] = {
+            "(пусто)": [],
+            "Сводная (все в лентах)": active,
+        }
+        login_to_label: dict[str, str] = {}
+        for m in self._mailboxes_data:
+            login = str(m.get("login", "")).strip().lower()
+            if not login:
+                continue
+            title = str(m.get("title", "")).strip()
+            lbl = f"{title} ({login})" if title and title.lower() != login else login
+            items.append(lbl)
+            mapping[lbl] = [login]
+            login_to_label[login] = lbl
+        return items, mapping, login_to_label
+
+    def _render_slot_assignments(self) -> None:
+        if not dpg.does_item_exist(self._slot_assign_container):
+            return
+        dpg.delete_item(self._slot_assign_container, children_only=True)
+        self._slot_assign_combos.clear()
+        slots_n = self._appearance_slots
+        if self._appearance_fields.get("slots") and dpg.does_item_exist(
+            self._appearance_fields["slots"]
+        ):
+            try:
+                slots_n = int(dpg.get_value(self._appearance_fields["slots"]))
+            except (TypeError, ValueError):
+                pass
+        slots_n = int(min(12, max(1, slots_n)))
+        items, mapping, login_to_label = self._slot_option_labels()
+
+        for idx in range(slots_n):
+            row_mapping = dict(mapping)
+            if not self._slot_assignments:
+                default_val = "Авто (по порядку)"
+                row_items = list(items)
+            else:
+                assigned = self._slot_assignments[idx] if idx < len(self._slot_assignments) else []
+                row_items = list(items)
+                if not assigned:
+                    default_val = "(пусто)"
+                elif len(assigned) == 1:
+                    default_val = login_to_label.get(assigned[0], assigned[0])
+                    if default_val not in row_items:
+                        row_items.append(default_val)
+                        row_mapping[default_val] = [assigned[0]]
+                elif assigned == row_mapping.get("Сводная (все в лентах)"):
+                    default_val = "Сводная (все в лентах)"
+                else:
+                    default_val = f"Сводная ({len(assigned)}): {', '.join(assigned[:3])}"
+                    if default_val not in row_items:
+                        row_items.insert(3, default_val)
+                        row_mapping[default_val] = list(assigned)
+
+            with dpg.group(horizontal=True, parent=self._slot_assign_container):
+                dpg.add_text(f"Слот {idx + 1}:", color=theme.MUTED)
+                cb = dpg.add_combo(
+                    items=row_items,
+                    default_value=default_val,
+                    width=360,
+                    callback=lambda _s, val, i=idx, m=row_mapping: self._on_slot_row_changed(
+                        i, str(val), m
+                    ),
+                )
+                self._slot_assign_combos.append(cb)
+
+    def _on_tab_changed(self, tab_id: Any) -> None:
+        if dpg.does_item_exist(self._appearance_tab_tag):
+            try:
+                app_alias = dpg.get_alias_id(self._appearance_tab_tag)
+            except Exception:
+                app_alias = None
+            if tab_id == self._appearance_tab_tag or (app_alias is not None and tab_id == app_alias):
+                self._render_slot_assignments()
+
+    def _on_appearance_slots_changed(self, value: Any) -> None:
+        try:
+            n = int(min(12, max(1, int(value))))
+        except (TypeError, ValueError):
+            return
+        self._appearance_slots = n
+        if self._slot_assignments:
+            self._slot_assignments = self._slot_assignments[:n]
+            while len(self._slot_assignments) < n:
+                self._slot_assignments.append([])
+        self._render_slot_assignments()
+
+    def _on_appearance_auto_reset(self) -> None:
+        self._slot_assignments = []
+        if dpg.does_item_exist(self._slot_mode_label_tag):
+            dpg.set_value(self._slot_mode_label_tag, "Режим: авто (по флагу «В лентах»)")
+            dpg.configure_item(self._slot_mode_label_tag, color=theme.OK)
+        self._render_slot_assignments()
+
+    def _on_slot_row_changed(
+        self, index: int, label: str, mapping: dict[str, list[str]]
+    ) -> None:
+        if label == "Авто (по порядку)":
+            self._on_appearance_auto_reset()
+            return
+        slots_n = self._appearance_slots
+        if not self._slot_assignments:
+            from p_mail_client.config import MailboxConfig
+            from p_mail_client.ui.feeds import FeedGrid
+
+            self._sync_mailboxes_from_widgets()
+            mbs = []
+            for m in self._mailboxes_data:
+                login = str(m.get("login", "")).strip().lower()
+                if login:
+                    mbs.append(
+                        MailboxConfig(
+                            login=login,
+                            role=str(m.get("role", "inbox")),
+                            title=str(m.get("title", "")),
+                            in_feeds=bool(m.get("in_feeds", False)),
+                        )
+                    )
+            self._slot_assignments = FeedGrid.auto_assignments(mbs, slots_n)
+        while len(self._slot_assignments) < slots_n:
+            self._slot_assignments.append([])
+        if 0 <= index < len(self._slot_assignments) and label in mapping:
+            self._slot_assignments[index] = list(mapping[label])
+        if dpg.does_item_exist(self._slot_mode_label_tag):
+            dpg.set_value(self._slot_mode_label_tag, "Режим: вручную (назначение по слотам)")
+            dpg.configure_item(self._slot_mode_label_tag, color=theme.ACCENT)
 
     def _build_templates_tab(self) -> None:
         with dpg.tab(label="Шаблоны"):
@@ -772,8 +955,9 @@ class SettingsWindow:
         for idx, tpl in enumerate(self._templates_data):
             with dpg.child_window(
                 parent=self._templates_container,
-                height=210,
+                height=258,
                 border=True,
+                no_scrollbar=True,
             ):
                 with dpg.group(horizontal=True):
                     dpg.add_text(f"Шаблон #{idx + 1}", color=theme.ACCENT)
@@ -1120,8 +1304,22 @@ class SettingsWindow:
                 "slots": int(dpg.get_value(self._appearance_fields["slots"]))
                 if self._appearance_fields.get("slots")
                 else self._appearance_slots,
+                "slot_assignments": self._cleaned_slot_assignments(),
             },
         }
+
+    def _cleaned_slot_assignments(self) -> list[list[str]]:
+        if not self._slot_assignments:
+            return []
+        known = {
+            str(m.get("login", "")).strip().lower()
+            for m in self._mailboxes_data
+            if str(m.get("login", "")).strip()
+        }
+        return [
+            [login for login in slot if login in known]
+            for slot in self._slot_assignments
+        ]
 
     def _show_error(self, message: str) -> None:
         if dpg.does_item_exist(self._error_tag):

@@ -206,7 +206,8 @@ class StatsWindow:
         summary = self._model.refresh()
         if dpg.does_item_exist(self._tag):
             dpg.delete_item(self._tag)
-        width, height = self._window_size()
+        rect = self._resolved_rect()
+        width, height = rect.width, rect.height
         with dpg.window(
             label="Статистика по ящикам",
             tag=self._tag,
@@ -214,38 +215,41 @@ class StatsWindow:
             no_resize=False,
             width=width,
             height=height,
-            pos=self._window_pos(width, height),
+            pos=rect.as_pos(),
         ):
             self._build_controls()
             dpg.add_spacer(height=2)
             self._build_kpi_cards(summary, width)
-            theme.hint(self._model.totals_text(), wrap=width - 60)
+            theme.hint(self._model.totals_text(), wrap=max(200, width - 60))
             dpg.add_separator()
             with dpg.child_window(height=-52, border=False):
                 self._build_summary_table(summary)
-                dpg.add_spacer(height=4)
-                self._build_plots(summary)
-                dpg.add_spacer(height=4)
-                self._build_tops(summary)
+                dpg.add_spacer(height=6)
+                self._build_plots(summary, width)
+                dpg.add_spacer(height=6)
+                self._build_tops(summary, width)
             dpg.add_separator()
             self._build_buttons()
 
     # -- internals --------------------------------------------------------
 
-    def _window_size(self) -> tuple[int, int]:
+    def _resolved_rect(self) -> layout.Rect:
         if self._rect is not None:
-            return self._rect[2], self._rect[3]
-        rect = layout.dialog_rect(
-            *layout.screen_size(), width_ratio=0.7, height_ratio=0.82,
-            min_w=760, min_h=560,
+            return layout.clamp_rect(layout.Rect(*self._rect))
+        return layout.dialog_rect(
+            *layout.screen_size(),
+            width_ratio=0.72,
+            height_ratio=0.84,
+            min_w=640,
+            min_h=500,
         )
+
+    def _window_size(self) -> tuple[int, int]:
+        rect = self._resolved_rect()
         return rect.width, rect.height
 
     def _window_pos(self, width: int, height: int) -> tuple[int, int]:
-        if self._rect is not None:
-            return self._rect[0], self._rect[1]
-        screen_w, screen_h = layout.screen_size()
-        return max(0, (screen_w - width) // 2), max(0, (screen_h - height) // 2)
+        return self._resolved_rect().as_pos()
 
     def _build_kpi_cards(self, summary: StatsSummary, width: int) -> None:
         card_w = max(130, (width - 76) // 4)
@@ -319,13 +323,14 @@ class StatsWindow:
                     for cell in row:
                         dpg.add_text(cell)
 
-    def _build_plots(self, summary: StatsSummary) -> None:
+    def _build_plots(self, summary: StatsSummary, width: int = 760) -> None:
         theme.section("Динамика")
         xs, counts, sizes = self._model.plot_series()
+        plot_w = max(220, (width - 72) // 2)
         with dpg.group(horizontal=True):
             with dpg.plot(
                 label="Писем в день",
-                width=330,
+                width=plot_w,
                 height=190,
                 no_title=False,
                 tag=f"{self._tag}_plot_counts",
@@ -339,7 +344,7 @@ class StatsWindow:
                     )
             with dpg.plot(
                 label="Байт в день",
-                width=330,
+                width=plot_w,
                 height=190,
                 tag=f"{self._tag}_plot_bytes",
             ):
@@ -353,30 +358,56 @@ class StatsWindow:
         theme.hint(
             "Серия по %d дням: слева количество писем, справа объём в байтах."
             % summary.days,
-            wrap=700,
+            wrap=max(240, width - 64),
         )
 
-    def _build_tops(self, summary: StatsSummary) -> None:
+    def _build_tops(self, summary: StatsSummary, width: int = 760) -> None:
+        half_w = max(240, (width - 72) // 2)
         with dpg.group(horizontal=True):
-            with dpg.group():
+            with dpg.child_window(
+                width=half_w,
+                height=210,
+                border=True,
+                tag=f"{self._tag}_top_senders_box",
+            ) as left_box:
+                theme.bind(left_box, theme.CARD_THEME)
                 theme.section("Топ отправителей")
                 self._top_table("Отправитель", self._model.top_senders_rows())
-            with dpg.group():
+            with dpg.child_window(
+                width=half_w,
+                height=210,
+                border=True,
+                tag=f"{self._tag}_top_subjects_box",
+            ) as right_box:
+                theme.bind(right_box, theme.CARD_THEME)
                 theme.section("Топ тем")
                 self._top_table("Тема", self._model.top_subjects_rows())
+        dpg.add_spacer(height=4)
         theme.section("Доли по категориям")
-        with dpg.table(header_row=True, policy=dpg.mvTable_SizingStretchProp):
-            for header in ("Категория", "Писем", "Доля"):
-                dpg.add_table_column(label=header)
+        with dpg.table(
+            header_row=True,
+            policy=dpg.mvTable_SizingStretchProp,
+            borders_innerH=True,
+            borders_outerH=True,
+        ):
+            dpg.add_table_column(label="Категория", init_width_or_weight=0.56)
+            dpg.add_table_column(label="Писем", init_width_or_weight=0.22)
+            dpg.add_table_column(label="Доля", init_width_or_weight=0.22)
             for row in self._model.categories_rows():
                 with dpg.table_row():
                     for cell in row:
                         dpg.add_text(cell)
 
     def _top_table(self, first_header: str, rows: list[list[str]]) -> None:
-        with dpg.table(header_row=True, policy=dpg.mvTable_SizingStretchProp):
-            for header in (first_header, "Писем", "Доля"):
-                dpg.add_table_column(label=header)
+        with dpg.table(
+            header_row=True,
+            policy=dpg.mvTable_SizingStretchProp,
+            borders_innerH=True,
+            row_background=True,
+        ):
+            dpg.add_table_column(label=first_header, init_width_or_weight=0.60)
+            dpg.add_table_column(label="Писем", init_width_or_weight=0.20)
+            dpg.add_table_column(label="Доля", init_width_or_weight=0.20)
             for row in rows:
                 with dpg.table_row():
                     for cell in row:
@@ -422,13 +453,16 @@ class StatsWindow:
             return
         if dpg.does_item_exist(self._export_dialog_tag):
             dpg.delete_item(self._export_dialog_tag)
+        dlg_rect = layout.dialog_rect(
+            width_ratio=0.62, height_ratio=0.64, min_w=460, min_h=340, max_w=720, max_h=460
+        )
         with dpg.file_dialog(
             directory_selector=True,
             show=True,
             tag=self._export_dialog_tag,
             callback=lambda sender, app_data: self._on_export_path(sender, app_data, handler),
-            width=700,
-            height=420,
+            width=dlg_rect.width,
+            height=dlg_rect.height,
         ):
             dpg.add_file_extension(".csv", label="Файлы экспорта")
 

@@ -18,39 +18,38 @@ RGBA = tuple[int, int, int, int]
 
 # -- Modern Obsidian / Slate Dark Palette --------------------------------------
 
-BG: RGBA = (13, 16, 23, 255)
-BG_CHILD: RGBA = (20, 25, 34, 255)
-BG_CARD: RGBA = (26, 32, 44, 255)
-BG_POPUP: RGBA = (23, 28, 39, 255)
-BG_INPUT: RGBA = (28, 35, 48, 255)
-BG_HEADER: RGBA = (34, 42, 58, 255)
-BORDER: RGBA = (46, 56, 74, 255)
+BG: RGBA = (11, 14, 20, 255)
+BG_CHILD: RGBA = (17, 22, 31, 255)
+BG_CARD: RGBA = (23, 29, 41, 255)
+BG_POPUP: RGBA = (20, 26, 37, 255)
+BG_INPUT: RGBA = (14, 19, 28, 255)
+BG_HEADER: RGBA = (30, 39, 54, 255)
+BORDER: RGBA = (44, 55, 75, 255)
 
-ACCENT: RGBA = (59, 130, 246, 255)
-ACCENT_HOVER: RGBA = (96, 165, 250, 255)
-ACCENT_ACTIVE: RGBA = (37, 99, 235, 255)
+ACCENT: RGBA = (56, 139, 253, 255)
+ACCENT_HOVER: RGBA = (88, 166, 255, 255)
+ACCENT_ACTIVE: RGBA = (31, 111, 235, 255)
 
-TEXT: RGBA = (238, 242, 248, 255)
-MUTED: RGBA = (142, 154, 176, 255)
+TEXT: RGBA = (240, 244, 250, 255)
+MUTED: RGBA = (139, 152, 175, 255)
+OK: RGBA = (46, 204, 143, 255)
+WARN: RGBA = (245, 185, 56, 255)
+BAD: RGBA = (244, 96, 108, 255)
 
-OK: RGBA = (52, 211, 153, 255)
-WARN: RGBA = (251, 191, 36, 255)
-BAD: RGBA = (248, 113, 113, 255)
+ROW_UNREAD: RGBA = (28, 46, 74, 255)
+ROW_ALT: RGBA = (15, 19, 27, 255)
 
-ROW_UNREAD: RGBA = (30, 44, 68, 255)
-ROW_ALT: RGBA = (17, 21, 30, 255)
+USE_BTN_BG: RGBA = (20, 124, 86, 255)
+USE_BTN_HOVER: RGBA = (26, 150, 104, 255)
+USE_BTN_ACTIVE: RGBA = (16, 102, 70, 255)
 
-USE_BTN_BG: RGBA = (22, 128, 88, 255)
-USE_BTN_HOVER: RGBA = (28, 154, 106, 255)
-USE_BTN_ACTIVE: RGBA = (18, 106, 72, 255)
+NOT_USE_BTN_BG: RGBA = (36, 44, 60, 255)
+NOT_USE_BTN_HOVER: RGBA = (49, 60, 82, 255)
+NOT_USE_BTN_ACTIVE: RGBA = (28, 35, 48, 255)
 
-NOT_USE_BTN_BG: RGBA = (42, 50, 66, 255)
-NOT_USE_BTN_HOVER: RGBA = (56, 66, 86, 255)
-NOT_USE_BTN_ACTIVE: RGBA = (33, 40, 54, 255)
-
-DANGER_BTN_BG: RGBA = (175, 48, 56, 255)
-DANGER_BTN_HOVER: RGBA = (206, 62, 72, 255)
-DANGER_BTN_ACTIVE: RGBA = (145, 38, 46, 255)
+DANGER_BTN_BG: RGBA = (168, 44, 54, 255)
+DANGER_BTN_HOVER: RGBA = (198, 56, 68, 255)
+DANGER_BTN_ACTIVE: RGBA = (138, 34, 42, 255)
 
 PALETTE: dict[str, RGBA] = {
     "BG": BG,
@@ -107,6 +106,8 @@ DANGER_BUTTON_THEME = "Danger_button_theme"
 CHILD_WINDOW_THEME = "Child_window_theme"
 CARD_THEME = "Card_container_theme"
 STATUS_BAR_THEME = "Status_bar_theme"
+SLOT_WINDOW_THEME = "Slot_window_theme"
+SUBTLE_BUTTON_THEME = "Subtle_button_theme"
 
 THEME_TAGS: tuple[str, ...] = (
     GLOBAL_THEME,
@@ -117,6 +118,8 @@ THEME_TAGS: tuple[str, ...] = (
     CHILD_WINDOW_THEME,
     CARD_THEME,
     STATUS_BAR_THEME,
+    SLOT_WINDOW_THEME,
+    SUBTLE_BUTTON_THEME,
 )
 
 FONT_REGISTRY_TAG = "cyrillic_font_registry"
@@ -442,9 +445,9 @@ def setup_theme() -> tuple[str, ...]:
             dpg.add_theme_style(dpg.mvStyleVar_TabRounding, 6)
             dpg.add_theme_style(dpg.mvStyleVar_ScrollbarRounding, 6)
             dpg.add_theme_style(dpg.mvStyleVar_GrabRounding, 6)
-            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 14, 12)
-            dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 10, 6)
-            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 10, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 12, 10)
+            dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 9, 5)
+            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 8, 6)
             dpg.add_theme_style(dpg.mvStyleVar_CellPadding, 8, 6)
             dpg.add_theme_style(dpg.mvStyleVar_ScrollbarSize, 10)
             dpg.add_theme_style(dpg.mvStyleVar_WindowBorderSize, 1)
@@ -480,7 +483,28 @@ def setup_theme() -> tuple[str, ...]:
             dpg.add_theme_color(dpg.mvThemeCol_WindowBg, BG_CHILD)
             dpg.add_theme_color(dpg.mvThemeCol_Border, BORDER)
             dpg.add_theme_style(dpg.mvStyleVar_WindowRounding, 8)
-            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 14, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 12, 7)
+            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 8, 4)
+
+    _reset_theme(SLOT_WINDOW_THEME)
+    with dpg.theme(tag=SLOT_WINDOW_THEME):
+        with dpg.theme_component(dpg.mvAll):
+            dpg.add_theme_color(dpg.mvThemeCol_WindowBg, BG_CHILD)
+            dpg.add_theme_color(dpg.mvThemeCol_TitleBg, BG_HEADER)
+            dpg.add_theme_color(dpg.mvThemeCol_TitleBgActive, (36, 48, 68, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_Border, BORDER)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowRounding, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowBorderSize, 1)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 10, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 8, 6)
+
+    _create_button_theme(
+        SUBTLE_BUTTON_THEME,
+        (26, 33, 46, 255),
+        (36, 46, 64, 255),
+        (20, 26, 37, 255),
+        MUTED,
+    )
 
     dpg.bind_theme(GLOBAL_THEME)
     return THEME_TAGS

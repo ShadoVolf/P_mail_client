@@ -124,33 +124,58 @@ class CleanupWindow:
         self._on_status = on_status
         self._tag = tag
         self._rect = rect
+        self._checkbox_tags: dict[str, str] = {}
 
     def show(self) -> None:
         """Build and open the cleanup dialog."""
         if dpg.does_item_exist(self._tag):
             dpg.delete_item(self._tag)
-        width, height = self._window_size()
+        self._checkbox_tags.clear()
+        rect = self._resolved_rect()
+        width, height = rect.width, rect.height
         with dpg.window(
             label="Очистка ящиков",
             tag=self._tag,
             modal=True,
             width=width,
             height=height,
-            pos=self._window_pos(width, height),
+            pos=rect.as_pos(),
         ):
             theme.hint(
                 "Удаление писем старше N дней. «Предпросмотр» показывает "
                 "результат без удаления; письма без даты не удаляются.",
-                wrap=width - 60,
+                wrap=max(220, width - 56),
             )
             dpg.add_separator()
-            theme.section("Ящики")
-            for mb in self._model.mailboxes:
-                dpg.add_checkbox(
-                    label=(mb.title or mb.login) + f" ({mb.role})",
-                    default_value=self._model.is_selected(mb.login),
-                    callback=lambda _s, _a, login=mb.login: self._model.toggle(login),
+            with dpg.group(horizontal=True):
+                theme.section("Ящики")
+                dpg.add_spacer(width=10)
+                all_btn = dpg.add_button(
+                    label="Выбрать все",
+                    small=True,
+                    callback=lambda: self._set_all_mailboxes(True),
                 )
+                theme.bind(all_btn, theme.SUBTLE_BUTTON_THEME)
+                none_btn = dpg.add_button(
+                    label="Снять все",
+                    small=True,
+                    callback=lambda: self._set_all_mailboxes(False),
+                )
+                theme.bind(none_btn, theme.SUBTLE_BUTTON_THEME)
+            box_h = min(145, max(72, len(self._model.mailboxes) * 28 + 16))
+            with dpg.child_window(height=box_h, border=True) as mb_box:
+                theme.bind(mb_box, theme.CARD_THEME)
+                if not self._model.mailboxes:
+                    theme.hint("Нет настроенных ящиков.", wrap=max(200, width - 80))
+                for idx, mb in enumerate(self._model.mailboxes):
+                    cb_tag = f"{self._tag}_mb_{idx}"
+                    self._checkbox_tags[mb.login] = cb_tag
+                    dpg.add_checkbox(
+                        label=(mb.title or mb.login) + f" ({mb.role})",
+                        tag=cb_tag,
+                        default_value=self._model.is_selected(mb.login),
+                        callback=lambda _s, val, login=mb.login: self._on_toggle_mb(login, bool(val)),
+                    )
             dpg.add_separator()
             theme.section("Условие")
             with dpg.group(horizontal=True):
@@ -190,29 +215,47 @@ class CleanupWindow:
                     "Результаты появятся здесь после запуска.",
                     tag=self.RESULT_TAG,
                     color=theme.TEXT,
-                    wrap=width - 70,
+                    wrap=max(220, width - 68),
                 )
 
     # -- internals --------------------------------------------------------
+
+    def _on_toggle_mb(self, login: str, value: bool) -> None:
+        if value:
+            self._model.selected.add(login)
+        else:
+            self._model.selected.discard(login)
+
+    def _set_all_mailboxes(self, selected: bool) -> None:
+        if selected:
+            self._model.selected = {mb.login for mb in self._model.mailboxes}
+        else:
+            self._model.selected.clear()
+        for login, cb_tag in self._checkbox_tags.items():
+            if dpg.does_item_exist(cb_tag):
+                dpg.set_value(cb_tag, selected)
 
     def _close(self) -> None:
         if dpg.does_item_exist(self._tag):
             dpg.delete_item(self._tag)
 
-    def _window_size(self) -> tuple[int, int]:
+    def _resolved_rect(self) -> layout.Rect:
         if self._rect is not None:
-            return self._rect[2], self._rect[3]
-        rect = layout.dialog_rect(
-            *layout.screen_size(), width_ratio=0.5, height_ratio=0.62,
-            min_w=520, min_h=420,
+            return layout.clamp_rect(layout.Rect(*self._rect))
+        return layout.dialog_rect(
+            *layout.screen_size(),
+            width_ratio=0.52,
+            height_ratio=0.70,
+            min_w=520,
+            min_h=450,
         )
+
+    def _window_size(self) -> tuple[int, int]:
+        rect = self._resolved_rect()
         return rect.width, rect.height
 
     def _window_pos(self, width: int, height: int) -> tuple[int, int]:
-        if self._rect is not None:
-            return self._rect[0], self._rect[1]
-        screen_w, screen_h = layout.screen_size()
-        return max(0, (screen_w - width) // 2), max(0, (screen_h - height) // 2)
+        return self._resolved_rect().as_pos()
 
     def _on_days(self, value: Any) -> None:
         try:

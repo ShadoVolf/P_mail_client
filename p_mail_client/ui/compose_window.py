@@ -136,40 +136,54 @@ class ComposeWindow:
     def show(self, draft: ComposeDraft) -> None:
         """Open the dialog prefilled with the given draft."""
         import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
-        from p_mail_client.ui import theme
+        from p_mail_client.ui import layout, theme
 
         self._draft = draft
         if dpg.does_item_exist(self._tag):
             dpg.delete_item(self._tag)
-        x, y, w, h = self._rect
+        clamped = layout.clamp_rect(layout.Rect(*self._rect))
+        x, y, w, h = clamped.x, clamped.y, clamped.width, clamped.height
         with dpg.window(
             tag=self._tag,
             label="Новое письмо",
             modal=True,
+            no_collapse=True,
             pos=(x, y),
             width=w,
             height=h,
             no_close=False,
         ):
             theme.section("Параметры письма")
-            dpg.add_combo(
-                label="От",
-                items=self._senders or [draft.sender],
-                default_value=draft.sender or (self._senders[0] if self._senders else ""),
-                width=280,
-                tag=f"{self._tag}_from",
+            theme.field(
+                "От",
+                lambda p: dpg.add_combo(
+                    items=self._senders or [draft.sender],
+                    default_value=draft.sender or (self._senders[0] if self._senders else ""),
+                    width=-1,
+                    tag=f"{self._tag}_from",
+                    parent=p,
+                ),
+                label_width=84,
             )
-            dpg.add_input_text(
-                label="Кому",
-                default_value=draft.recipient,
-                width=-70,
-                tag=f"{self._tag}_to",
+            theme.field(
+                "Кому",
+                lambda p: dpg.add_input_text(
+                    default_value=draft.recipient,
+                    width=-1,
+                    tag=f"{self._tag}_to",
+                    parent=p,
+                ),
+                label_width=84,
             )
-            dpg.add_input_text(
-                label="Тема",
-                default_value=draft.subject,
-                width=-70,
-                tag=f"{self._tag}_subject",
+            theme.field(
+                "Тема",
+                lambda p: dpg.add_input_text(
+                    default_value=draft.subject,
+                    width=-1,
+                    tag=f"{self._tag}_subject",
+                    parent=p,
+                ),
+                label_width=84,
             )
             dpg.add_spacer(height=2)
             dpg.add_input_text(
