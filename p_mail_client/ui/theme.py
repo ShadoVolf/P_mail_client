@@ -315,6 +315,10 @@ def _apply_cyrillic_remap_dpg1() -> None:
     dpg.add_font_range_hint(dpg.mvFontRangeHint_Default)
     dpg.add_font_range_hint(dpg.mvFontRangeHint_Cyrillic)
     dpg.add_font_range(0x0400, 0x04FF)
+    # general punctuation (dashes, bullets, quotes) and box drawing:
+    # letters of real mail often contain these, keep them renderable
+    dpg.add_font_range(0x2010, 0x2027)
+    dpg.add_font_range(0x2030, 0x203A)
     dpg.add_font_range(0x2500, 0x257F)
 
     biglet = remap_big_let
