@@ -11,7 +11,7 @@ endpoint itself -- the application controller of main.py implements
 the callbacks on top of llm/client.py and llm/classify.py.
 
 The thin :class:`LlmWindow` rendering class imports dearpygui lazily
-and is bound to the main window (menu «LLM») by step 12 integration
+and is bound to the main window (menu "LLM") by step 12 integration
 in ui/app.py.
 """
 
@@ -101,11 +101,11 @@ class LlmModel:
         """One row of the unknown list as a combo label (uid plus subject)."""
         uid = str(row.get("uid", ""))
         subject = str(row.get("subject", "") or "(без темы)")
-        return f"{uid} — {subject}"
+        return f"{uid} - {subject}"
 
     def reclassify_text(self, login: str, label: str, category: str) -> str:
         """Assign a manual category to one message chosen by its label."""
-        uid = label.split(" — ")[0].strip() if " — " in label else label.strip()
+        uid = label.split(" - ")[0].strip() if " - " in label else label.strip()
         if not uid:
             return "выберите письмо с категорией unknown"
         if category not in CATEGORY_CHOICES:
@@ -159,7 +159,7 @@ class LlmWindow:
             height=h,
         ):
             with dpg.child_window(height=-48, border=False):
-                # -- connection test (healthcheck)
+                # -- connection test (healthcheck): colored LLM ON/OFF status
                 theme.section("Подключение к LLM")
                 with dpg.group(horizontal=True):
                     hc_btn = dpg.add_button(
@@ -272,8 +272,22 @@ class LlmWindow:
 
         text = self._model.healthcheck_text()
         if dpg.does_item_exist(self._tag_of("health")):
+            color = self._status_color(text)
             dpg.set_value(self._tag_of("health"), text)
+            dpg.configure_item(self._tag_of("health"), color=color)
         self._notify(text)
+
+    @staticmethod
+    def _status_color(text: str):
+        """Color of the LLM ON/OFF status text (green / red / muted)."""
+        from p_mail_client.ui import theme
+
+        plain = str(text or "")
+        if plain.startswith("LLM ON"):
+            return theme.OK
+        if plain.startswith("LLM OFF"):
+            return theme.BAD
+        return theme.MUTED
 
     def _selected(self, suffix: str) -> str:
         import dearpygui.dearpygui as dpg  # lazy
