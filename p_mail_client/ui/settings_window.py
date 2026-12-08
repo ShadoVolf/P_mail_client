@@ -13,6 +13,22 @@ from p_mail_client.ui import layout, theme
 ROLE_OPTIONS: tuple[str, ...] = ("errors", "warnings", "stats", "inbox", "custom")
 SETTINGS_WINDOW_TAG = "settings_dialog_window"
 
+#: Mailboxes table of the mail server (P_Mail_Server_console) used by the
+#: "add from DB" picker of the settings window.
+SERVER_MAILBOXES_TABLE = "mail_server_mailboxes"
+
+
+def role_from_db_func(func: str, description: str = "") -> str:
+    """Suggest a client role for a DB mailbox by its func / description."""
+    text = f"{func or ''} {description or ''}".lower()
+    if "error" in text or "ошибк" in text or "аварий" in text:
+        return "errors"
+    if "warn" in text or "предупрежд" in text:
+        return "warnings"
+    if any(key in text for key in ("report", "отчет", "отчёт", "статистик", "stat", "log", "журнал")):
+        return "stats"
+    return "inbox"
+
 
 def config_to_form_dict(cfg: Config) -> dict[str, Any]:
     """Convert a Config object into a plain editable dictionary."""
@@ -54,15 +70,23 @@ class SettingsWindow:
         on_save: Callable[[Config], None],
         *,
         on_test_mysql: Optional[Callable[[dict[str, Any]], str]] = None,
+        on_test_server: Optional[Callable[[dict[str, Any]], str]] = None,
+        on_test_llm: Optional[Callable[[dict[str, Any]], str]] = None,
+        on_fetch_db_mailboxes: Optional[Callable[[dict[str, Any]], list[dict[str, Any]]]] = None,
         known_extensions: Optional[Sequence[str]] = None,
         tag: str = SETTINGS_WINDOW_TAG,
     ) -> None:
         self._config = config
         self._on_save = on_save
         self._on_test_mysql = on_test_mysql
+        self._on_test_server = on_test_server
+        self._on_test_llm = on_test_llm
+        self._on_fetch_db_mailboxes = on_fetch_db_mailboxes
         self._tag = tag
         self._error_tag = f"{tag}_error"
         self._mysql_test_tag = f"{tag}_mysql_test"
+        self._server_test_tag = f"{tag}_server_test"
+        self._llm_test_tag = f"{tag}_llm_test"
 
         # Scalar widget references
         self._server_fields: dict[str, int | str] = {}
@@ -87,7 +111,13 @@ class SettingsWindow:
         self._template_widgets: list[dict[str, int | str]] = []
         self._extension_widgets: list[tuple[int | str, int | str]] = []
 
+        # "add mailbox from DB" picker state (server table rows)
+        self._db_boxes: list[dict[str, Any]] = []
+
         self._mailboxes_container: int | str = f"{tag}_mailboxes_list"
+        self._mailboxes_table_tag: int | str = f"{tag}_mailboxes_table"
+        self._db_combo_tag: int | str = f"{tag}_db_combo"
+        self._db_hint_tag: int | str = f"{tag}_db_hint"
         self._templates_container: int | str = f"{tag}_templates_list"
         self._extensions_container: int | str = f"{tag}_extensions_list"
 
@@ -179,16 +209,69 @@ class SettingsWindow:
                     default_value=s.timeout_seconds, min_value=1, min_clamped=True, width=150, parent=p
                 ),
             )
+            theme.hint(
+                "Проверка доступности: TCP + EHLO (SMTP) и TCP + приветствие/вход "
+                "(POP3). Если в форме есть ящики, POP3 дополнительно входит "
+                "по первому ящику (пароль не показывается в сообщении)."
+            )
+            with dpg.group(horizontal=True):
+                test_btn = dpg.add_button(
+                    label="Проверить соединение",
+                    callback=self._on_test_server_clicked,
+                )
+                theme.bind(test_btn, theme.USE_BUTTON_THEME)
+            dpg.add_text("", tag=self._server_test_tag, wrap=460, show=False)
 
     def _build_mailboxes_tab(self) -> None:
         with dpg.tab(label="Ящики и роли"):
             theme.section("Почтовые ящики и функциональные роли")
-            theme.hint("Логин: [a-z0-9._-]+. Пустой пароль — открытый ящик. Пароль маскируется.")
-            add_btn = dpg.add_button(
-                label="+ Добавить ящик",
-                callback=self._add_mailbox,
+            theme.hint(
+                "Один ящик — одна строка таблицы. Логин: [a-z0-9._-]+. "
+                "Пустой пароль — открытый ящик."
             )
-            theme.bind(add_btn, theme.USE_BUTTON_THEME)
+            with dpg.group(horizontal=True):
+                add_btn = dpg.add_button(
+                    label="+ Добавить ящик",
+                    callback=self._add_mailbox,
+                )
+                theme.bind(add_btn, theme.USE_BUTTON_THEME)
+                if self._on_fetch_db_mailboxes is not None:
+                    db_btn = dpg.add_button(
+                        label="Загрузить из БД",
+                        callback=self._load_db_mailboxes,
+                    )
+                    theme.bind(db_btn, theme.USE_BUTTON_THEME)
+            if self._on_fetch_db_mailboxes is not None:
+                theme.hint(
+                    "«Загрузить из БД» читает таблицу "
+                    f"{SERVER_MAILBOXES_TABLE} сервера почты (по параметрам "
+                    "вкладки «Журнал MySQL») и позволяет выбрать ящики "
+                    "для добавления в таблицу."
+                )
+                with dpg.group(horizontal=True):
+                    dpg.add_combo(
+                        label="Из БД",
+                        items=[],
+                        width=300,
+                        tag=self._db_combo_tag,
+                    )
+                    add_one = dpg.add_button(
+                        label="Добавить выбранный",
+                        callback=self._add_mailbox_from_db,
+                    )
+                    theme.bind(add_one, theme.ACCENT_BUTTON_THEME)
+                    add_all = dpg.add_button(
+                        label="Добавить все",
+                        callback=self._add_all_from_db,
+                    )
+                    theme.bind(add_all, theme.NOT_USE_BUTTON_THEME)
+                dpg.add_text(
+                    "",
+                    tag=self._db_hint_tag,
+                    color=theme.MUTED,
+                    wrap=620,
+                    show=False,
+                )
             dpg.add_separator()
             dpg.add_group(tag=self._mailboxes_container)
             self._render_mailboxes()
@@ -210,67 +293,85 @@ class SettingsWindow:
         self._mailboxes_data = updated
 
     def _render_mailboxes(self) -> None:
+        """Draw the mailboxes as editable table rows (one row = one mailbox)."""
         if not dpg.does_item_exist(self._mailboxes_container):
             return
         dpg.delete_item(self._mailboxes_container, children_only=True)
         self._mailbox_widgets.clear()
 
-        for idx, mb in enumerate(self._mailboxes_data):
-            with dpg.child_window(
+        if not self._mailboxes_data:
+            theme.hint(
+                "Ящики не настроены — добавьте строку кнопкой «+ Добавить ящик» "
+                "или загрузите список из БД.",
                 parent=self._mailboxes_container,
-                height=196,
-                border=True,
-            ) as card:
-                theme.bind(card, theme.CARD_THEME)
-                with dpg.group(horizontal=True):
-                    dpg.add_text(f"Ящик #{idx + 1}", color=theme.role_color(mb.get("role", "inbox")))
-                    del_btn = dpg.add_button(
-                        label="Удалить",
-                        callback=lambda _s, _a, i=idx: self._remove_mailbox(i),
-                    )
-                    theme.bind(del_btn, theme.DANGER_BUTTON_THEME)
+                wrap=560,
+            )
+            return
 
-                w_login = theme.field(
-                    "Логин",
-                    lambda p, val=mb.get("login", ""): dpg.add_input_text(
-                        default_value=val, width=220, parent=p
-                    ),
-                    label_width=150,
+        with dpg.table(
+            tag=self._mailboxes_table_tag,
+            parent=self._mailboxes_container,
+            header_row=True,
+            row_background=True,
+            borders_innerH=True,
+            borders_outerH=True,
+            resizable=True,
+            scrollY=True,
+            height=320,
+            policy=dpg.mvTable_SizingStretchProp,
+        ):
+            dpg.add_table_column(label="Логин", width_fixed=True, init_width_or_weight=168)
+            dpg.add_table_column(label="Пароль", width_fixed=True, init_width_or_weight=138)
+            dpg.add_table_column(label="Роль", width_fixed=True, init_width_or_weight=112)
+            dpg.add_table_column(label="Название", init_width_or_weight=1.4)
+            dpg.add_table_column(label="В лентах", width_fixed=True, init_width_or_weight=76)
+            dpg.add_table_column(label="", width_fixed=True, init_width_or_weight=86)
+
+        for idx, mb in enumerate(self._mailboxes_data):
+            self._append_mailbox_row(mb, idx)
+
+    def _append_mailbox_row(self, mb: dict[str, Any], index: int) -> None:
+        """Append one editable mailbox row to the mailboxes table."""
+        with dpg.table_row(parent=self._mailboxes_table_tag):
+            with dpg.table_cell():
+                w_login = dpg.add_input_text(
+                    default_value=str(mb.get("login", "")), width=-1, hint="login"
                 )
-                w_pass = theme.field(
-                    "Пароль",
-                    lambda p, val=mb.get("password", ""): dpg.add_input_text(
-                        default_value=val, password=True, width=220, parent=p
-                    ),
-                    label_width=150,
+            with dpg.table_cell():
+                w_pass = dpg.add_input_text(
+                    default_value=str(mb.get("password", "")), width=-1, password=True
                 )
-                w_role = theme.field(
-                    "Роль",
-                    lambda p, val=mb.get("role", "inbox"): dpg.add_combo(
-                        list(ROLE_OPTIONS), default_value=val, width=160, parent=p
-                    ),
-                    label_width=150,
+            with dpg.table_cell():
+                w_role = dpg.add_combo(
+                    list(ROLE_OPTIONS),
+                    default_value=str(mb.get("role", "inbox")),
+                    width=-1,
                 )
-                w_title = theme.field(
-                    "Название",
-                    lambda p, val=mb.get("title", ""): dpg.add_input_text(
-                        default_value=val, width=260, parent=p
-                    ),
-                    label_width=150,
+            with dpg.table_cell():
+                w_title = dpg.add_input_text(
+                    default_value=str(mb.get("title", "")), width=-1
                 )
+            with dpg.table_cell():
                 w_feeds = dpg.add_checkbox(
-                    label="Показывать в лентах",
+                    label="",
                     default_value=bool(mb.get("in_feeds", False)),
                 )
-                self._mailbox_widgets.append(
-                    {
-                        "login": w_login,
-                        "password": w_pass,
-                        "role": w_role,
-                        "title": w_title,
-                        "in_feeds": w_feeds,
-                    }
+            with dpg.table_cell():
+                del_btn = dpg.add_button(
+                    label="Удалить",
+                    small=True,
+                    callback=lambda _s, _a, i=index: self._remove_mailbox(i),
                 )
+                theme.bind(del_btn, theme.DANGER_BUTTON_THEME)
+        self._mailbox_widgets.append(
+            {
+                "login": w_login,
+                "password": w_pass,
+                "role": w_role,
+                "title": w_title,
+                "in_feeds": w_feeds,
+            }
+        )
 
     def _add_mailbox(self) -> None:
         self._sync_mailboxes_from_widgets()
@@ -290,6 +391,108 @@ class SettingsWindow:
         if 0 <= index < len(self._mailboxes_data):
             self._mailboxes_data.pop(index)
         self._render_mailboxes()
+
+    # -- "add mailbox from DB" picker (server table mail_server_mailboxes) --
+
+    def _db_box_labels(self) -> list[str]:
+        """Combo labels of the loaded DB mailboxes (login + func/description)."""
+        labels: list[str] = []
+        for box in self._db_boxes:
+            label = str(box.get("login", ""))
+            extra = str(box.get("func", "") or "").strip()
+            if not extra:
+                extra = str(box.get("description", "") or "").strip()
+            if extra:
+                label = f"{label} — {extra[:48]}"
+            labels.append(label)
+        return labels
+
+    def _selected_db_box(self) -> Optional[dict[str, Any]]:
+        if not self._db_boxes or not dpg.does_item_exist(self._db_combo_tag):
+            return None
+        label = str(dpg.get_value(self._db_combo_tag) or "")
+        for box, box_label in zip(self._db_boxes, self._db_box_labels()):
+            if box_label == label:
+                return box
+        return None
+
+    def _set_db_hint(self, text: str) -> None:
+        if dpg.does_item_exist(self._db_hint_tag):
+            dpg.set_value(self._db_hint_tag, str(text))
+            dpg.configure_item(self._db_hint_tag, show=True)
+
+    def _load_db_mailboxes(self) -> None:
+        """Load the server mailbox table rows into the picker combo."""
+        if self._on_fetch_db_mailboxes is None:
+            self._set_db_hint("загрузка из БД недоступна (контроллер)")
+            return
+        try:
+            boxes = self._on_fetch_db_mailboxes(self._collect_mysql_dict())
+        except Exception as exc:
+            self._set_db_hint(f"ошибка: {exc}")
+            return
+        self._db_boxes = list(boxes or [])
+        if not self._db_boxes:
+            self._set_db_hint(
+                f"в таблице {SERVER_MAILBOXES_TABLE} нет включённых ящиков"
+            )
+            return
+        if dpg.does_item_exist(self._db_combo_tag):
+            labels = self._db_box_labels()
+            dpg.configure_item(self._db_combo_tag, items=labels, default_value=labels[0])
+        self._set_db_hint(
+            f"загружено ящиков из БД: {len(self._db_boxes)}. Выберите ящик "
+            "и нажмите «Добавить выбранный»."
+        )
+
+    def _append_db_box(self, box: dict[str, Any]) -> str:
+        """Add one DB row as a mailboxes table row; returns a status text."""
+        self._sync_mailboxes_from_widgets()
+        login = str(box.get("login", "")).strip().lower()
+        if not login:
+            return "в записи БД пустой логин"
+        if any(
+            str(item.get("login", "")).strip().lower() == login
+            for item in self._mailboxes_data
+        ):
+            return f"ящик {login} уже есть в таблице"
+        role = role_from_db_func(str(box.get("func", "")), str(box.get("description", "")))
+        title = str(box.get("description", "") or "").strip() or login
+        self._mailboxes_data.append(
+            {
+                "login": login,
+                "password": str(box.get("password", "") or ""),
+                "role": role,
+                "title": title,
+                "in_feeds": True,
+            }
+        )
+        self._render_mailboxes()
+        return f"добавлен ящик {login} (роль: {role})"
+
+    def _add_mailbox_from_db(self) -> None:
+        box = self._selected_db_box()
+        if box is None:
+            self._set_db_hint("выберите ящик из списка (сначала «Загрузить из БД»)")
+            return
+        self._set_db_hint(self._append_db_box(box))
+
+    def _add_all_from_db(self) -> None:
+        if not self._db_boxes:
+            self._set_db_hint("список пуст — сначала «Загрузить из БД»")
+            return
+        added = 0
+        skipped: list[str] = []
+        for box in list(self._db_boxes):
+            result = self._append_db_box(box)
+            if result.startswith("добавлен"):
+                added += 1
+            else:
+                skipped.append(result)
+        parts = [f"добавлено: {added}"]
+        if skipped:
+            parts.append("пропущено: " + "; ".join(skipped[:4]))
+        self._set_db_hint(". ".join(parts))
 
     def _build_fetch_tab(self) -> None:
         f = self._config.fetch
@@ -381,6 +584,17 @@ class SettingsWindow:
                     parent=p,
                 ),
             )
+            theme.hint(
+                "Проверка выполняется по текущим значениям формы (до сохранения): "
+                "GET /models у указанного Base URL."
+            )
+            with dpg.group(horizontal=True):
+                test_btn = dpg.add_button(
+                    label="Проверить соединение",
+                    callback=self._on_test_llm_clicked,
+                )
+                theme.bind(test_btn, theme.USE_BUTTON_THEME)
+            dpg.add_text("", tag=self._llm_test_tag, wrap=460, show=False)
 
     def _build_templates_tab(self) -> None:
         with dpg.tab(label="Шаблоны"):
@@ -638,6 +852,56 @@ class SettingsWindow:
         if dpg.does_item_exist(self._mysql_test_tag):
             dpg.set_value(self._mysql_test_tag, result)
             dpg.configure_item(self._mysql_test_tag, show=True)
+
+    # -- Server / LLM connection tests (settings form values) -----------------
+
+    def _collect_server_dict(self) -> dict[str, Any]:
+        """Read the current server form values (+ mailboxes for optional auth)."""
+        self._sync_mailboxes_from_widgets()
+        return {
+            "smtp_host": str(dpg.get_value(self._server_fields["smtp_host"])),
+            "smtp_port": int(dpg.get_value(self._server_fields["smtp_port"])),
+            "pop3_host": str(dpg.get_value(self._server_fields["pop3_host"])),
+            "pop3_port": int(dpg.get_value(self._server_fields["pop3_port"])),
+            "timeout_seconds": int(dpg.get_value(self._server_fields["timeout_seconds"])),
+            "mailboxes": list(self._mailboxes_data),
+        }
+
+    def _collect_llm_dict(self) -> dict[str, Any]:
+        """Read the current LLM form values into a raw llm section dict."""
+        return {
+            "enabled": bool(dpg.get_value(self._llm_fields["enabled"])),
+            "base_url": str(dpg.get_value(self._llm_fields["base_url"])),
+            "model": str(dpg.get_value(self._llm_fields["model"])),
+            "api_key": str(dpg.get_value(self._llm_fields["api_key"])),
+            "timeout_seconds": int(dpg.get_value(self._llm_fields["timeout_seconds"])),
+        }
+
+    def _on_test_server_clicked(self) -> None:
+        """Run POP3/SMTP availability test on the current (unsaved) form values."""
+        if self._on_test_server is None:
+            result = "проверка соединения недоступна (контроллер)"
+        else:
+            try:
+                result = str(self._on_test_server(self._collect_server_dict()))
+            except Exception as exc:
+                result = f"ошибка: {exc}"
+        if dpg.does_item_exist(self._server_test_tag):
+            dpg.set_value(self._server_test_tag, result)
+            dpg.configure_item(self._server_test_tag, show=True)
+
+    def _on_test_llm_clicked(self) -> None:
+        """Run the LLM connection test on the current (unsaved) form values."""
+        if self._on_test_llm is None:
+            result = "проверка соединения недоступна (контроллер)"
+        else:
+            try:
+                result = str(self._on_test_llm(self._collect_llm_dict()))
+            except Exception as exc:
+                result = f"ошибка: {exc}"
+        if dpg.does_item_exist(self._llm_test_tag):
+            dpg.set_value(self._llm_test_tag, result)
+            dpg.configure_item(self._llm_test_tag, show=True)
 
     # -- Collect & save --------------------------------------------------------
 
