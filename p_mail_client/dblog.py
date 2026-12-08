@@ -99,7 +99,7 @@ def format_record(record: LogRecord) -> str:
     if record.mailbox:
         parts.append(f"({record.mailbox})")
     if record.detail:
-        parts.append(f"— {record.detail}")
+        parts.append(f"- {record.detail}")
     return " ".join(parts)
 
 
@@ -603,7 +603,7 @@ class DbLogWriter:
                 self._connection = None
             self._failed += 1
             text = _sanitize(
-                f"журнал MySQL: запись не удалась — {exc}", self._settings.password
+                f"журнал MySQL: запись не удалась - {exc}", self._settings.password
             )
             self._last_error = text
         if self._on_error is not None:
