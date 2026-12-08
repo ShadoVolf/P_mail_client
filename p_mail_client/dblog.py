@@ -229,6 +229,79 @@ def healthcheck_settings(settings: MySQLLogSettings) -> str:
     )
 
 
+#: Dedicated table of the mail server (P_Mail_Server_console) that keeps
+#: the mailbox registry: login / func / domain / password / description.
+SERVER_MAILBOXES_TABLE = "mail_server_mailboxes"
+
+#: Columns read from the server mailboxes table (table name is validated
+#: as an identifier and formatted into SQL, values always go as params).
+_SERVER_MAILBOXES_COLUMNS = ("login", "domain", "password", "func", "description", "email")
+
+
+def fetch_server_mailboxes(
+    settings: MySQLLogSettings,
+    *,
+    table: str = SERVER_MAILBOXES_TABLE,
+) -> list[dict]:
+    """Read the mail server mailbox registry from the shared MySQL DB.
+
+    Uses the same connection settings as the journal (mysql_log section:
+    host / port / database / user / password) and returns one dict per
+    enabled row of ``mail_server_mailboxes``: login, domain, password,
+    func, description, email. Raises :class:`DbLogError` with a readable
+    (password-free) message when the DB is unreachable or the table is
+    missing -- the settings window shows that text next to the picker.
+    """
+    name = str(table or "").strip()
+    if not name or not all(ch.isalnum() or ch == "_" for ch in name):
+        raise DbLogError(f"invalid server mailboxes table name {name!r}")
+    connection = _connect(settings)
+    try:
+        cursor = connection.cursor()
+        try:
+            cursor.execute(
+                f"SELECT {', '.join(_SERVER_MAILBOXES_COLUMNS)} FROM `{name}` "
+                "WHERE enabled IS NULL OR enabled <> 0 ORDER BY login"
+            )
+            rows = list(cursor.fetchall() or [])
+        except Exception as exc:
+            raise DbLogError(
+                _sanitize(
+                    f"не удалось прочитать таблицу {name} в {settings.database}: {exc}",
+                    settings.password,
+                )
+            ) from exc
+        finally:
+            close = getattr(cursor, "close", None)
+            if callable(close):
+                close()
+    finally:
+        close = getattr(connection, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+    boxes: list[dict] = []
+    seen: set[str] = set()
+    for row in rows:
+        login = str(row[0] or "").strip().lower()
+        if not login or login in seen:
+            continue
+        seen.add(login)
+        boxes.append(
+            {
+                "login": login,
+                "domain": str(row[1] or "").strip(),
+                "password": str(row[2] or "").strip(),
+                "func": str(row[3] or "").strip(),
+                "description": str(row[4] or "").strip(),
+                "email": str(row[5] or "").strip(),
+            }
+        )
+    return boxes
+
+
 # -- writer contract -------------------------------------------------------------
 
 
