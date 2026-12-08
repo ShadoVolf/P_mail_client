@@ -93,6 +93,17 @@ class ExtensionsSettings:
 
 
 @dataclass
+class AppearanceSettings:
+    """Appearance settings: the number of feed slots on the desk.
+
+    The slot windows are sized automatically for the current screen,
+    so only the count is stored here (1..12).
+    """
+
+    slots: int = 4
+
+
+@dataclass
 class Config:
     server: ServerSettings = field(default_factory=ServerSettings)
     mailboxes: list[MailboxConfig] = field(default_factory=list)
@@ -102,6 +113,7 @@ class Config:
     templates: list[ReplyTemplate] = field(default_factory=list)
     mysql_log: MySQLLogSettings = field(default_factory=MySQLLogSettings)
     extensions: ExtensionsSettings = field(default_factory=ExtensionsSettings)
+    appearance: AppearanceSettings = field(default_factory=AppearanceSettings)
 
     def mailbox(self, login: str) -> Optional[MailboxConfig]:
         """Return mailbox by login (case-insensitive) or None."""
@@ -320,6 +332,13 @@ def _parse_extensions(data: Any) -> ExtensionsSettings:
     return ExtensionsSettings(directory=directory, enabled=enabled)
 
 
+def _parse_appearance(data: Any) -> AppearanceSettings:
+    d = _require_dict(data if data is not None else {}, "appearance")
+    return AppearanceSettings(
+        slots=_int_field(d, "slots", 4, min_val=1, max_val=12, name="appearance.slots"),
+    )
+
+
 def build_config(data: Any) -> Config:
     """Build and validate Config from a Python dict (parsed JSON)."""
     d = _require_dict(data, "config root")
@@ -332,6 +351,7 @@ def build_config(data: Any) -> Config:
         templates=_parse_templates(d.get("templates")),
         mysql_log=_parse_mysql_log(d.get("mysql_log")),
         extensions=_parse_extensions(d.get("extensions")),
+        appearance=_parse_appearance(d.get("appearance")),
     )
 
 
@@ -362,6 +382,7 @@ def _to_dict(cfg: Config) -> dict:
         "templates": [asdict(t) for t in cfg.templates],
         "mysql_log": asdict(cfg.mysql_log),
         "extensions": asdict(cfg.extensions),
+        "appearance": asdict(cfg.appearance),
     }
 
 
