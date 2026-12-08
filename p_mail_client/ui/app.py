@@ -97,6 +97,9 @@ class MailClientApp:
         self._llm_window: LlmWindow | None = None
         self._log_window: LogWindow | None = None
         self._last_status_refresh = 0.0
+        # one-shot: re-apply the layout after the first rendered frame so
+        # the feed slots move below the really measured toolbar height
+        self._relayout_after_first_frame = False
 
     @property
     def controller(self) -> ClientController:
@@ -150,6 +153,7 @@ class MailClientApp:
             self.build_ui(width=width, height=height)
             dpg.setup_dearpygui()
             dpg.show_viewport()
+            self._relayout_after_first_frame = True
             self._start_background_jobs()
             while dpg.is_dearpygui_running():
                 dpg.render_dearpygui_frame()
@@ -188,6 +192,7 @@ class MailClientApp:
         15 the journal failure notices (MySQL writer thread) are drained
         here too: they surface in the status bar the same way.
         """
+        self._relayout_after_first_render()
         notices: list[str] = []
         drain_notices = getattr(self._controller, "drain_dblog_notices", None)
         if callable(drain_notices):
@@ -210,6 +215,28 @@ class MailClientApp:
             self.refresh_status_bar()
 
     # -- UI construction -------------------------------------------------------
+
+    def _relayout_after_first_render(self) -> None:
+        """Re-apply the layout once after the first rendered frame.
+
+        Item rects (the feeds toolbar) are only correct after DearPyGui
+        rendered them once; this pass moves the feed slots below the
+        measured toolbar so they never cover its buttons.
+        """
+        if not self._relayout_after_first_frame:
+            return
+        if self._store is None or not dpg.does_item_exist(self.FEEDS_TOOLBAR_TAG):
+            self._relayout_after_first_frame = False
+            return
+        try:
+            size = dpg.get_item_rect_size(self.FEEDS_TOOLBAR_TAG)
+            measured = float(size[1]) if size else 0.0
+        except Exception:
+            measured = 0.0
+        if measured > 0:
+            self._relayout_after_first_frame = False
+            w, h = layout.screen_size()
+            self.apply_layout(w, h)
 
     def _build_menu_bar(self) -> None:
         with dpg.viewport_menu_bar(tag=self.MENU_BAR_TAG):
@@ -394,7 +421,7 @@ class MailClientApp:
         if self._store is None:
             return
         area = ml.feeds_area
-        toolbar_h = 48 if dpg.does_item_exist(self.FEEDS_TOOLBAR_TAG) else 10
+        toolbar_h = self._feeds_toolbar_height()
         inner = layout.Rect(
             x=10,
             y=toolbar_h,
@@ -407,6 +434,27 @@ class MailClientApp:
             self._create_feeds_view()
         else:
             self._feeds_view.set_slot_rects(self._slot_rects)
+
+    def _feeds_toolbar_height(self) -> int:
+        """Height of the feeds toolbar strip above the slots.
+
+        The toolbar (slot switch + quick action buttons) is measured
+        from the rendered item so the slots never overlap it --
+        DearPyGui only knows real item rects after the first frame,
+        so before that (and for stores without a toolbar) a safe
+        fallback with extra headroom is used.
+        """
+        if not dpg.does_item_exist(self.FEEDS_TOOLBAR_TAG):
+            return 14
+        try:
+            size = dpg.get_item_rect_size(self.FEEDS_TOOLBAR_TAG)
+            height = float(size[1]) if size else 0.0
+        except Exception:
+            height = 0.0
+        if height <= 0:
+            return 64  # rendered height unknown yet: keep a generous reserve
+        # 12 px window padding above + the measured strip + spacing below
+        return int(height) + 24
 
     def _create_feeds_view(self) -> None:
         """Create the feed board and view bound to the main window.
@@ -754,11 +802,17 @@ class MailClientApp:
     def open_settings(self) -> None:
         """Open the modal Settings dialog for all configuration sections."""
         test_mysql = getattr(self._controller, "dblog_healthcheck_from_dict", None)
+        test_server = getattr(self._controller, "server_healthcheck_from_dict", None)
+        test_llm = getattr(self._controller, "llm_healthcheck_from_dict", None)
+        fetch_db_boxes = getattr(self._controller, "fetch_db_mailboxes", None)
         known_extensions = getattr(self._controller, "extension_names", None)
         self._settings_win = SettingsWindow(
             self._controller.config,
             on_save=self._on_settings_saved,
             on_test_mysql=test_mysql if callable(test_mysql) else None,
+            on_test_server=test_server if callable(test_server) else None,
+            on_test_llm=test_llm if callable(test_llm) else None,
+            on_fetch_db_mailboxes=fetch_db_boxes if callable(fetch_db_boxes) else None,
             known_extensions=known_extensions() if callable(known_extensions) else None,
         )
         self._settings_win.show()
