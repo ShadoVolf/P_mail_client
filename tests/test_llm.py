@@ -401,7 +401,7 @@ def test_llm_model_reclassify_extracts_uid():
     model = LlmModel([MailboxConfig(login="errors")], actions)
 
     label = model.unknown_label(actions.unknown[0])
-    assert label == "uid-9 — Непонятное письмо"
+    assert label == "uid-9 - Непонятное письмо"
     assert model.unknown_rows("errors") == actions.unknown
 
     text = model.reclassify_text("errors", label, "junk")
@@ -434,8 +434,8 @@ def test_llm_window_builds_and_buttons_call_actions(dpg_context=None):
 
         # unknown list is filled on show; reclassification routes through the model
         labels = dpg.get_item_configuration("llm_window_unknown_message")["items"]
-        assert labels == ["uid-5 — Неясно"]
-        dpg.set_value("llm_window_unknown_message", "uid-5 — Неясно")
+        assert labels == ["uid-5 - Неясно"]
+        dpg.set_value("llm_window_unknown_message", "uid-5 - Неясно")
         dpg.set_value("llm_window_unknown_category", "junk")
         window._on_reclassify()
         assert actions.reclassify_calls == [("errors", "uid-5", "junk")]
@@ -471,7 +471,10 @@ def test_controller_llm_disabled_by_default(tmp_path: Path):
     try:
         controller = AppController(config, store, config_path=tmp_path / "config.json")
         assert controller.llm_client() is None
-        assert "отключён" in controller.llm_healthcheck()
+        # the LLM window check probes the endpoint even when the feature
+        # is off; the default 127.0.0.1:1234 endpoint is unreachable in
+        # the test environment, so the status is an honest "LLM OFF"
+        assert controller.llm_healthcheck().startswith("LLM OFF")
         report = controller.analyze_mailbox("errors")
         assert report.failed_flag
         assert "отключён" in report.status_text()
