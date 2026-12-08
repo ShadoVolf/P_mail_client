@@ -1,10 +1,13 @@
-"""Main DearPyGui application window (menu, mailbox list, feeds area, status bar).
+"""Main DearPyGui application window: right-side control panel and free
+feed slot windows.
 
-This is the integration point of the GUI steps: the feeds area is
-bound to the feed board of step 7 (ui/feeds.py) and the message /
-compose dialogs of step 8 (ui/message_view.py, ui/compose_window.py)
-are opened from the feeds. All data operations go through the
-controller; the GUI never imports poplib/smtplib/sqlite.
+The control panel (mailboxes, feed slot count, quick actions, status
+bar) is a separate window docked to the right edge of the screen.
+Every feed slot is a free (movable, resizable) window placed on the
+rest of the screen; their positions and sizes adapt automatically to
+the slot count from the appearance settings and the current screen
+size. All data operations go through the controller; the GUI never
+imports poplib/smtplib/sqlite.
 """
 
 from __future__ import annotations
@@ -24,6 +27,9 @@ from p_mail_client.ui.log_window import LogActions, LogModel, LogWindow
 from p_mail_client.ui.message_view import MessageActions, MessageView, MessageWindow
 from p_mail_client.ui.settings_window import SettingsWindow
 from p_mail_client.ui.stats_window import StatsModel, StatsWindow
+
+#: Window title and control panel caption of the client.
+APP_TITLE = "Mail Morion Client"
 
 
 class ClientController(Protocol):
@@ -65,13 +71,13 @@ class ClientController(Protocol):
 
 
 class MailClientApp:
-    """Main window shell for P_Mail_Client (DearPyGui)."""
+    """Main window shell for Mail Morion Client (DearPyGui)."""
 
-    LEFT_WIN_TAG = "main_left_mailboxes_window"
+    MAIN_PANEL_TAG = "main_panel_window"
     LEFT_LIST_TAG = "main_left_mailboxes_list"
-    FEEDS_WIN_TAG = "main_feeds_area_window"
+    SLOT_INPUT_TAG = "main_slots_input"
     FEEDS_TOOLBAR_TAG = "main_feeds_toolbar"
-    STATUS_WIN_TAG = "main_status_bar_window"
+    STATUS_BOX_TAG = "main_status_bar_box"
     STATUS_TEXT_TAG = "main_status_bar_text"
     NOTICE_POPUP_TAG = "main_feature_notice_modal"
     MENU_BAR_TAG = "main_menu_bar"
@@ -79,7 +85,7 @@ class MailClientApp:
     def __init__(self, controller: ClientController) -> None:
         self._controller = controller
         self._status_notice = ""
-        self._left_visible = True
+        self._panel_visible = True
         self._settings_win: SettingsWindow | None = None
         # Feeds of step 7 are bound only when the controller provides a
         # storage (the real AppController does; lightweight test
@@ -89,6 +95,7 @@ class MailClientApp:
         self._feeds_view: FeedsView | None = None
         self._slot_count: int = 4
         self._slot_rects: list[tuple[int, int, int, int]] = []
+        self._last_slots_area: layout.Rect | None = None
         self._last_layout: layout.MainLayout | None = None
         self._message_window: MessageWindow | None = None
         self._compose_window: ComposeWindow | None = None
@@ -97,9 +104,6 @@ class MailClientApp:
         self._llm_window: LlmWindow | None = None
         self._log_window: LogWindow | None = None
         self._last_status_refresh = 0.0
-        # one-shot: re-apply the layout after the first rendered frame so
-        # the feed slots move below the really measured toolbar height
-        self._relayout_after_first_frame = False
 
     @property
     def controller(self) -> ClientController:
@@ -116,6 +120,12 @@ class MailClientApp:
             theme.setup_fonts()
         theme.setup_theme()
 
+        appearance = getattr(self._controller.config, "appearance", None)
+        if appearance is not None:
+            self._slot_count = int(
+                min(layout.MAX_SLOT_COUNT, max(1, int(appearance.slots)))
+            )
+
         self._build_menu_bar()
         self._build_panels()
 
@@ -129,7 +139,7 @@ class MailClientApp:
     def run(
         self,
         *,
-        title: str = "P_Mail_Client — локальный почтовый клиент",
+        title: str = APP_TITLE,
         width: int = layout.DEFAULT_SCREEN_WIDTH,
         height: int = layout.DEFAULT_SCREEN_HEIGHT,
     ) -> None:
@@ -153,7 +163,6 @@ class MailClientApp:
             self.build_ui(width=width, height=height)
             dpg.setup_dearpygui()
             dpg.show_viewport()
-            self._relayout_after_first_frame = True
             self._start_background_jobs()
             while dpg.is_dearpygui_running():
                 dpg.render_dearpygui_frame()
@@ -192,7 +201,6 @@ class MailClientApp:
         15 the journal failure notices (MySQL writer thread) are drained
         here too: they surface in the status bar the same way.
         """
-        self._relayout_after_first_render()
         notices: list[str] = []
         drain_notices = getattr(self._controller, "drain_dblog_notices", None)
         if callable(drain_notices):
@@ -216,32 +224,23 @@ class MailClientApp:
 
     # -- UI construction -------------------------------------------------------
 
-    def _relayout_after_first_render(self) -> None:
-        """Re-apply the layout once after the first rendered frame.
-
-        Item rects (the feeds toolbar) are only correct after DearPyGui
-        rendered them once; this pass moves the feed slots below the
-        measured toolbar so they never cover its buttons.
-        """
-        if not self._relayout_after_first_frame:
-            return
-        if self._store is None or not dpg.does_item_exist(self.FEEDS_TOOLBAR_TAG):
-            self._relayout_after_first_frame = False
-            return
-        try:
-            size = dpg.get_item_rect_size(self.FEEDS_TOOLBAR_TAG)
-            measured = float(size[1]) if size else 0.0
-        except Exception:
-            measured = 0.0
-        if measured > 0:
-            self._relayout_after_first_frame = False
-            w, h = layout.screen_size()
-            self.apply_layout(w, h)
-
     def _build_menu_bar(self) -> None:
         with dpg.viewport_menu_bar(tag=self.MENU_BAR_TAG):
             dpg.add_menu_item(label="Обновить", callback=self._on_refresh_clicked)
-            dpg.add_menu_item(label="Ящики", callback=self._on_toggle_mailboxes_panel)
+            with dpg.menu(label="Ящики"):
+                dpg.add_menu_item(
+                    label="Добавить ящик (пустая строка)",
+                    callback=self._on_add_mailbox_row,
+                )
+                dpg.add_menu_item(
+                    label="Авторегистрация спец. ящиков (БД)",
+                    callback=self._on_autoregister_mailboxes,
+                )
+                dpg.add_separator()
+                dpg.add_menu_item(
+                    label="Скрыть/показать панель",
+                    callback=self._on_toggle_mailboxes_panel,
+                )
             dpg.add_menu_item(
                 label="Очистка",
                 callback=self._on_open_cleanup,
@@ -262,7 +261,7 @@ class MailClientApp:
             self._build_extensions_menu()
 
     def _build_extensions_menu(self) -> None:
-        """Menu «Расширения» from the registry entry points (step 16).
+        """Menu 'Расширения' from the registry entry points (step 16).
 
         Every enabled extension that registered a menu item appears
         here; its callback opens the extension window. Without any
@@ -276,7 +275,7 @@ class MailClientApp:
                 return
             for entry in entries:
                 dpg.add_menu_item(
-                    label=str(entry.get("label", "")),
+                    label=str(entry.get('label', "")),
                     callback=lambda _s, _a, cb=entry.get("callback"): self._on_extension_menu(cb),
                 )
 
@@ -286,7 +285,7 @@ class MailClientApp:
             if callable(callback):
                 callback()
         except Exception as exc:
-            self._show_notice("Расширение", f"Ошибка расширения: {exc}")
+            self._show_notice('Расширение', f"Ошибка расширения: {exc}")
 
     def _rebuild_menu_bar(self) -> None:
         """Rebuild the menu bar (extension reload after settings, step 16)."""
@@ -295,166 +294,114 @@ class MailClientApp:
         self._build_menu_bar()
 
     def _build_panels(self) -> None:
+        """Right-side control panel: mailboxes, slot count, quick actions."""
         with dpg.window(
-            label="Почтовые ящики",
-            tag=self.LEFT_WIN_TAG,
+            label=APP_TITLE,
+            tag=self.MAIN_PANEL_TAG,
             no_close=True,
             no_collapse=True,
-            no_move=True,
             no_resize=True,
-        ):
-            theme.hint("Роль, непрочитанные и видимость в лентах")
-            dpg.add_separator()
-            dpg.add_spacer(height=2)
-            dpg.add_group(tag=self.LEFT_LIST_TAG)
+        ) as panel:
+            theme.bind(panel, theme.STATUS_BAR_THEME)
 
-        with dpg.window(
-            label="Ленты писем",
-            tag=self.FEEDS_WIN_TAG,
-            no_close=True,
-            no_collapse=True,
-            no_move=True,
-            no_resize=True,
-            no_scrollbar=True,
-        ):
-            if self._store is not None:
-                self._build_feeds_toolbar()
-            else:
-                theme.section("Область лент")
-                theme.hint(
-                    "Ленты писем появятся здесь после подключения хранилища "
-                    "(шаг 7). Сейчас можно настроить подключение и ящики "
-                    "в меню «Настройки».",
+            # feed slot count + quick actions
+            with dpg.group(horizontal=True, tag=self.FEEDS_TOOLBAR_TAG):
+                dpg.add_text("Слотов:", color=theme.MUTED)
+                dpg.add_input_int(
+                    tag=self.SLOT_INPUT_TAG,
+                    default_value=self._slot_count,
+                    min_value=1,
+                    max_value=layout.MAX_SLOT_COUNT,
+                    min_clamped=True,
+                    max_clamped=True,
+                    width=76,
+                    callback=self._on_slot_input_changed,
                 )
+                refresh_btn = dpg.add_button(
+                    label="Обновить все",
+                    callback=self._on_refresh_clicked,
+                )
+                theme.bind(refresh_btn, theme.USE_BUTTON_THEME)
+                settings_btn = dpg.add_button(
+                    label="Настройки",
+                    callback=self.open_settings,
+                )
+                theme.bind(settings_btn, theme.NOT_USE_BUTTON_THEME)
+            dpg.add_separator()
 
-        with dpg.window(
-            tag=self.STATUS_WIN_TAG,
-            no_title_bar=True,
-            no_close=True,
-            no_collapse=True,
-            no_move=True,
-            no_resize=True,
-            no_scrollbar=True,
-        ) as status_win:
-            theme.bind(status_win, theme.STATUS_BAR_THEME)
-            dpg.add_text("", tag=self.STATUS_TEXT_TAG, color=theme.TEXT)
+            # mailbox cards fill the panel above the status box
+            with dpg.child_window(
+                height=-78,
+                border=False,
+                no_scrollbar=False,
+            ):
+                theme.hint("Роль, непрочитанные и видимость в лентах")
+                dpg.add_separator()
+                dpg.add_spacer(height=2)
+                dpg.add_group(tag=self.LEFT_LIST_TAG)
+
+            with dpg.child_window(
+                tag=self.STATUS_BOX_TAG,
+                height=62,
+                border=True,
+                no_scrollbar=True,
+            ) as status_box:
+                theme.bind(status_box, theme.STATUS_BAR_THEME)
+                dpg.add_text("", tag=self.STATUS_TEXT_TAG, color=theme.TEXT, wrap=-1)
 
     # -- Layout & Resize -------------------------------------------------------
 
     def apply_layout(self, width: int, height: int) -> layout.MainLayout:
         """Compute and apply window positions and sizes for given viewport dimensions."""
         ml = layout.compute_main_layout(width, height)
-        if self._left_visible:
-            if dpg.does_item_exist(self.LEFT_WIN_TAG):
-                dpg.configure_item(self.LEFT_WIN_TAG, show=True)
-            layout.apply_rect(self.LEFT_WIN_TAG, ml.left)
-            layout.apply_rect(self.FEEDS_WIN_TAG, ml.feeds_area)
-        else:
-            if dpg.does_item_exist(self.LEFT_WIN_TAG):
-                dpg.configure_item(self.LEFT_WIN_TAG, show=False)
-            full_feeds = layout.Rect(
-                x=ml.left.x,
-                y=ml.feeds_area.y,
-                width=ml.left.width + (ml.feeds_area.x - ml.left.right) + ml.feeds_area.width,
-                height=ml.feeds_area.height,
+        menu_h = 30
+        panel_w = self._panel_width(width)
+        if self._panel_visible:
+            if dpg.does_item_exist(self.MAIN_PANEL_TAG):
+                dpg.configure_item(self.MAIN_PANEL_TAG, show=True)
+            panel_rect = layout.Rect(
+                x=max(0, width - panel_w - 8),
+                y=menu_h + 6,
+                width=panel_w,
+                height=max(320, height - menu_h - 14),
             )
-            layout.apply_rect(self.FEEDS_WIN_TAG, full_feeds)
-        layout.apply_rect(self.STATUS_WIN_TAG, ml.status_bar)
+            layout.apply_rect(self.MAIN_PANEL_TAG, panel_rect)
+            slots_area = layout.Rect(
+                x=8,
+                y=menu_h + 8,
+                width=max(120, panel_rect.x - 18),
+                height=max(120, panel_rect.height - 8),
+            )
+        else:
+            if dpg.does_item_exist(self.MAIN_PANEL_TAG):
+                dpg.configure_item(self.MAIN_PANEL_TAG, show=False)
+            slots_area = layout.Rect(
+                x=8,
+                y=menu_h + 8,
+                width=max(120, width - 24),
+                height=max(120, height - menu_h - 24),
+            )
+        self._layout_feeds(slots_area)
         self._last_layout = ml
-        self._layout_feeds(ml)
         return ml
 
-    # -- Feeds area (step 7 bound to the main window) --------------------------
+    def _panel_width(self, width: int) -> int:
+        """Control panel width: a third of the screen, clamped to 300..430."""
+        return int(min(430, max(300, width * 0.27)))
 
-    def _build_feeds_toolbar(self) -> None:
-        """Slot switch (1, 2 or 4 feeds) and quick actions on the feeds toolbar."""
-        with dpg.group(horizontal=True):
-            with dpg.group(horizontal=True, tag=self.FEEDS_TOOLBAR_TAG):
-                dpg.add_text("Лент на экране:", color=theme.MUTED)
-                for count in layout.SUPPORTED_FEED_COUNTS:
-                    btn_id = dpg.add_button(
-                        label=str(count),
-                        width=42,
-                        callback=lambda _s, _a, c=count: self._set_slot_count(c),
-                    )
-                    theme.bind(
-                        btn_id,
-                        theme.ACCENT_BUTTON_THEME
-                        if count == self._slot_count
-                        else theme.NOT_USE_BUTTON_THEME,
-                    )
-            dpg.add_spacer(width=12)
-            refresh_btn = dpg.add_button(
-                label="Обновить все",
-                callback=self._on_refresh_clicked,
-            )
-            theme.bind(refresh_btn, theme.USE_BUTTON_THEME)
-            stats_btn = dpg.add_button(
-                label="Статистика",
-                callback=self._on_open_stats,
-            )
-            theme.bind(stats_btn, theme.NOT_USE_BUTTON_THEME)
-            settings_btn = dpg.add_button(
-                label="Настройки",
-                callback=self.open_settings,
-            )
-            theme.bind(settings_btn, theme.NOT_USE_BUTTON_THEME)
+    # -- Feeds area (step 7): free slot windows ---------------------------------
 
-    def _set_slot_count(self, count: int) -> None:
-        """Switch the number of visible feed slots and rebuild the feeds."""
-        if count not in layout.SUPPORTED_FEED_COUNTS or count == self._slot_count:
-            return
-        self._slot_count = count
-        if dpg.does_item_exist(self.FEEDS_TOOLBAR_TAG):
-            for btn in dpg.get_item_children(self.FEEDS_TOOLBAR_TAG, 1):
-                label = dpg.get_item_label(btn)
-                theme.bind(
-                    btn,
-                    theme.ACCENT_BUTTON_THEME
-                    if label == str(count)
-                    else theme.NOT_USE_BUTTON_THEME,
-                )
-        self._rebuild_feeds()
-
-    def _layout_feeds(self, ml: layout.MainLayout) -> None:
-        """Place the feed slot windows inside the feeds area for this layout."""
+    def _layout_feeds(self, area: layout.Rect) -> None:
+        """Auto-fit the free feed slot windows over the given screen area."""
         if self._store is None:
             return
-        area = ml.feeds_area
-        toolbar_h = self._feeds_toolbar_height()
-        inner = layout.Rect(
-            x=10,
-            y=toolbar_h,
-            width=max(80, area.width - 20),
-            height=max(80, area.height - toolbar_h - 10),
-        )
-        rects = layout.feed_layout(inner, count=self._slot_count)
+        self._last_slots_area = area
+        rects = layout.compute_slot_rects(self._slot_count, area)
         self._slot_rects = [(r.x, r.y, r.width, r.height) for r in rects]
         if self._feeds_view is None:
             self._create_feeds_view()
         else:
             self._feeds_view.set_slot_rects(self._slot_rects)
-
-    def _feeds_toolbar_height(self) -> int:
-        """Height of the feeds toolbar strip above the slots.
-
-        The toolbar (slot switch + quick action buttons) is measured
-        from the rendered item so the slots never overlap it --
-        DearPyGui only knows real item rects after the first frame,
-        so before that (and for stores without a toolbar) a safe
-        fallback with extra headroom is used.
-        """
-        if not dpg.does_item_exist(self.FEEDS_TOOLBAR_TAG):
-            return 14
-        try:
-            size = dpg.get_item_rect_size(self.FEEDS_TOOLBAR_TAG)
-            height = float(size[1]) if size else 0.0
-        except Exception:
-            height = 0.0
-        if height <= 0:
-            return 64  # rendered height unknown yet: keep a generous reserve
-        # 12 px window padding above + the measured strip + spacing below
-        return int(height) + 24
 
     def _create_feeds_view(self) -> None:
         """Create the feed board and view bound to the main window.
@@ -473,6 +420,15 @@ class MailClientApp:
                 if proxy is not None:
                     store = proxy
                 mailboxes = list(mailboxes) + list(extras)
+        # keep the rects in sync with the current slot count: after a
+        # slot-count change the cached rects may describe fewer/more
+        # windows than the new board owns
+        if (
+            self._last_slots_area is not None
+            and len(self._slot_rects) != self._slot_count
+        ):
+            rects = layout.compute_slot_rects(self._slot_count, self._last_slots_area)
+            self._slot_rects = [(r.x, r.y, r.width, r.height) for r in rects]
         self._feed_board = FeedBoard(
             mailboxes,
             store,
@@ -485,14 +441,14 @@ class MailClientApp:
             on_delete=self._on_feed_message_delete,
             on_status=lambda text: self.refresh_status_bar(notice=text),
         )
-        self._feeds_view.build(self.FEEDS_WIN_TAG, self._slot_rects)
+        self._feeds_view.build(self.MAIN_PANEL_TAG, self._slot_rects)
         self._feeds_view.refresh()
 
     def _rebuild_feeds(self) -> None:
         """Recreate the feed board after in_feeds, settings or slot change."""
         if self._feeds_view is None or self._feed_board is None:
             return
-        for index in range(len(self._feed_board.feeds) + 4):
+        for index in range(len(self._feed_board.feeds) + layout.MAX_SLOT_COUNT):
             tag = f"feeds_slot_{index}"
             if dpg.does_item_exist(tag):
                 dpg.delete_item(tag)
@@ -552,7 +508,7 @@ class MailClientApp:
         except Exception:
             return None
         for item in rows:
-            if str(item.get("uid", "")) == str(uid):
+            if str(item.get('uid', "")) == str(uid):
                 return item
         return None
 
@@ -582,7 +538,7 @@ class MailClientApp:
         result = self._controller.send_reply(sender, recipient, subject, body)
         accepted = bool(getattr(result, "accepted", True))
         self.refresh_status_bar(
-            notice="письмо отправлено" if accepted else "отправка не принята сервером"
+            notice="письмо отправлено" if accepted else 'отправка не принята сервером'
         )
         return result
 
@@ -592,7 +548,7 @@ class MailClientApp:
         if not callable(provider):
             self._show_notice(
                 "Статистика",
-                "Статистика доступна, когда хранилище подключено (контроллер шага 5+).",
+                "Статистика доступна, когда хранилище подключено.",
             )
             return
         rect = layout.dialog_rect(
@@ -620,7 +576,7 @@ class MailClientApp:
         if not callable(runner):
             self._show_notice(
                 "Очистка",
-                "Очистка доступна, когда хранилище подключено (контроллер шага 5+).",
+                "Очистка доступна, когда хранилище подключено.",
             )
             return
         rect = layout.dialog_rect(
@@ -648,7 +604,7 @@ class MailClientApp:
         if not callable(analyzer):
             self._show_notice(
                 "LLM",
-                "LLM-анализ доступен при подключённом хранилище (контроллер шага 5+).",
+                "LLM-анализ доступен при подключённом хранилище.",
             )
             return
         rect = layout.dialog_rect(
@@ -710,7 +666,8 @@ class MailClientApp:
 
         if not cfg.mailboxes:
             theme.hint(
-                "нет настроенных ящиков. Добавьте их в меню «Настройки».",
+                "нет настроенных ящиков. Добавьте их в меню 'Настройки' "
+                "или в меню 'Ящики'.",
                 parent=self.LEFT_LIST_TAG,
                 wrap=240,
             )
@@ -721,14 +678,13 @@ class MailClientApp:
             role_col = theme.role_color(mb.role)
             with dpg.child_window(
                 parent=self.LEFT_LIST_TAG,
-                height=92,
+                height=88,
                 border=True,
                 no_scrollbar=True,
             ) as card:
                 theme.bind(card, theme.CARD_THEME)
                 with dpg.group(horizontal=True):
-                    dpg.add_text("●", color=role_col)
-                    title_id = dpg.add_text(mb.title or mb.login, color=theme.TEXT)
+                    title_id = dpg.add_text(mb.title or mb.login, color=role_col)
                     theme.bind_font(title_id, theme.HEADER_FONT_TAG)
                 with dpg.group(horizontal=True):
                     login_id = dpg.add_text(mb.login, color=theme.MUTED)
@@ -738,10 +694,10 @@ class MailClientApp:
                 with dpg.group(horizontal=True):
                     unread_color = theme.WARN if unread > 0 else theme.MUTED
                     unread_text = (
-                        f"Непрочитано: {unread}" if unread > 0 else "Все прочитаны"
+                        f"Непрочитано: {unread}" if unread > 0 else 'Все прочитаны'
                     )
                     dpg.add_text(unread_text, color=unread_color)
-                    btn_label = "В лентах" if mb.in_feeds else "Скрыт"
+                    btn_label = 'В лентах' if mb.in_feeds else 'Скрыт'
                     btn_id = dpg.add_button(
                         label=btn_label,
                         width=96,
@@ -758,12 +714,12 @@ class MailClientApp:
         if notice is not None:
             self._status_notice = notice
         cfg = self._controller.config
-        srv = f"{cfg.server.pop3_host}:{cfg.server.pop3_port}"
+        srv = f"SMTP {cfg.server.smtp_host}:{cfg.server.smtp_port}, POP3 {cfg.server.pop3_host}:{cfg.server.pop3_port}"
         last_fetch = self._controller.last_fetch_text()
         total = self._controller.total_messages()
         next_s = self._controller.seconds_until_next_fetch()
         parts = [
-            f"сервер {srv}",
+            srv,
             f"выборка {last_fetch}",
         ]
         brief = getattr(self._controller, "brief_stats_text", None)
@@ -790,7 +746,56 @@ class MailClientApp:
         self._after_data_change(msg)
 
     def _on_toggle_mailboxes_panel(self) -> None:
-        self._left_visible = not self._left_visible
+        """Show/hide the right-side control panel."""
+        self._panel_visible = not self._panel_visible
+        w, h = layout.screen_size()
+        self.apply_layout(w, h)
+
+    def _on_add_mailbox_row(self) -> None:
+        """Menu 'Ящики': add one empty mailbox row to the config table.
+
+        The row carries no content (empty password, no title beyond the
+        login, hidden from the feeds until configured in the settings).
+        """
+        adder = getattr(self._controller, "add_mailbox_row", None)
+        if not callable(adder):
+            self._show_notice('Ящики', 'Добавление ящиков доступно с основным контроллером.')
+            return
+        notice = adder()
+        self._after_data_change(notice)
+
+    def _on_autoregister_mailboxes(self) -> None:
+        """Menu 'Ящики': auto-register the special-function DB mailboxes."""
+        runner = getattr(self._controller, "autoregister_db_mailboxes", None)
+        if not callable(runner):
+            self._show_notice(
+                "Ящики",
+                "Авторегистрация доступна с основным контроллером (нужен доступ к БД).",
+            )
+            return
+        notice = runner()
+        self._after_data_change(notice)
+
+    def _on_slot_input_changed(self, sender, app_data) -> None:
+        """Slot count input on the panel: apply, save and re-layout."""
+        try:
+            count = int(dpg.get_value(self.SLOT_INPUT_TAG))
+        except (TypeError, ValueError):
+            return
+        self._set_slot_count(count)
+
+    def _set_slot_count(self, count: int) -> None:
+        """Switch the number of visible feed slots and rebuild the feeds."""
+        count = int(min(layout.MAX_SLOT_COUNT, max(1, int(count))))
+        if count == self._slot_count:
+            return
+        self._slot_count = count
+        if dpg.does_item_exist(self.SLOT_INPUT_TAG):
+            dpg.set_value(self.SLOT_INPUT_TAG, count)
+        saver = getattr(self._controller, "set_slot_count", None)
+        if callable(saver):
+            saver(count)
+        self._rebuild_feeds()
         w, h = layout.screen_size()
         self.apply_layout(w, h)
 
@@ -802,8 +807,8 @@ class MailClientApp:
     def open_settings(self) -> None:
         """Open the modal Settings dialog for all configuration sections."""
         test_mysql = getattr(self._controller, "dblog_healthcheck_from_dict", None)
-        test_server = getattr(self._controller, "server_healthcheck_from_dict", None)
-        test_llm = getattr(self._controller, "llm_healthcheck_from_dict", None)
+        test_server = getattr(self._controller, "server_checks_from_dict", None)
+        test_llm = getattr(self._controller, "llm_checks_from_dict", None)
         fetch_db_boxes = getattr(self._controller, "fetch_db_mailboxes", None)
         known_extensions = getattr(self._controller, "extension_names", None)
         self._settings_win = SettingsWindow(
@@ -819,9 +824,18 @@ class MailClientApp:
 
     def _on_settings_saved(self, new_config: Config) -> None:
         self._controller.apply_settings(new_config)
+        # appearance: the slot count may have changed on the appearance tab
+        appearance = getattr(new_config, "appearance", None)
+        new_slots = int(getattr(appearance, "slots", self._slot_count))
+        if new_slots != self._slot_count:
+            self._slot_count = int(min(layout.MAX_SLOT_COUNT, max(1, new_slots)))
+            if dpg.does_item_exist(self.SLOT_INPUT_TAG):
+                dpg.set_value(self.SLOT_INPUT_TAG, self._slot_count)
         # step 16: the extensions may have been (re)loaded -> rebuild the menu
         self._rebuild_menu_bar()
         self._rebuild_feeds()
+        w, h = layout.screen_size()
+        self.apply_layout(w, h)
         self._after_data_change("Настройки сохранены")
 
     def _show_notice(self, title: str, text: str) -> None:
