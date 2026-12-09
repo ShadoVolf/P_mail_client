@@ -829,7 +829,7 @@ class FeedsView:
                 default_value=current_assign,
                 tag=f"feeds_slot_assign_{index}",
                 width=assign_w,
-                callback=lambda sender, app_data, idx=index, m=assign_map: self._on_slot_assign_changed(
+                callback=lambda sender, app_data, *, idx=index, m=assign_map: self._on_slot_assign_changed(
                     idx, str(app_data), m
                 ),
             )
@@ -855,7 +855,7 @@ class FeedsView:
                     default_value=feed.text_filter,
                     tag=tag_filter,
                     width=search_w,
-                    callback=lambda sender, _app, idx=index: self._apply_filter(
+                    callback=lambda sender, _app, *, idx=index: self._apply_filter(
                         idx, dpg.get_value(sender)
                     ),
                 )
@@ -863,7 +863,7 @@ class FeedsView:
                     items=period_items,
                     default_value=self.PERIOD_LABELS[feed.period],
                     width=combo_w,
-                    callback=lambda sender, _app, idx=index: self._apply_period(
+                    callback=lambda sender, _app, *, idx=index: self._apply_period(
                         idx, dpg.get_value(sender)
                     ),
                 )
@@ -871,7 +871,7 @@ class FeedsView:
                     items=cat_items,
                     default_value=feed.category_filter or self.CATEGORY_ALL_LABEL,
                     width=combo_w,
-                    callback=lambda sender, _app, idx=index: self._apply_category(
+                    callback=lambda sender, _app, *, idx=index: self._apply_category(
                         idx, dpg.get_value(sender)
                     ),
                 )
@@ -879,7 +879,7 @@ class FeedsView:
                     items=sort_items,
                     default_value=self.COLUMN_LABELS[feed.sort_column],
                     width=combo_w,
-                    callback=lambda sender, _app, idx=index: self._apply_sort(
+                    callback=lambda sender, _app, *, idx=index: self._apply_sort(
                         idx, dpg.get_value(sender)
                     ),
                 )
@@ -890,7 +890,7 @@ class FeedsView:
                 tag=tag_filter,
                 width=-1,
                 **tb_kwargs,
-                callback=lambda sender, _app, idx=index: self._apply_filter(
+                callback=lambda sender, _app, *, idx=index: self._apply_filter(
                     idx, dpg.get_value(sender)
                 ),
             )
@@ -900,7 +900,7 @@ class FeedsView:
                     items=period_items,
                     default_value=self.PERIOD_LABELS[feed.period],
                     width=combo_w,
-                    callback=lambda sender, _app, idx=index: self._apply_period(
+                    callback=lambda sender, _app, *, idx=index: self._apply_period(
                         idx, dpg.get_value(sender)
                     ),
                 )
@@ -908,7 +908,7 @@ class FeedsView:
                     items=cat_items,
                     default_value=feed.category_filter or self.CATEGORY_ALL_LABEL,
                     width=combo_w,
-                    callback=lambda sender, _app, idx=index: self._apply_category(
+                    callback=lambda sender, _app, *, idx=index: self._apply_category(
                         idx, dpg.get_value(sender)
                     ),
                 )
@@ -916,7 +916,7 @@ class FeedsView:
                     items=sort_items,
                     default_value=self.COLUMN_LABELS[feed.sort_column],
                     width=combo_w,
-                    callback=lambda sender, _app, idx=index: self._apply_sort(
+                    callback=lambda sender, _app, *, idx=index: self._apply_sort(
                         idx, dpg.get_value(sender)
                     ),
                 )
@@ -1067,13 +1067,13 @@ class FeedsView:
                     with dpg.group(horizontal=True):
                         open_btn = dpg.add_button(
                             label=open_label,
-                            callback=lambda _s, _a, row=row: self._open_row(row),
+                            callback=lambda _s, _a, *, row=row: self._open_row(row),
                             small=True,
                         )
                         theme.bind(open_btn, theme.ACCENT_BUTTON_THEME)
                         del_btn = dpg.add_button(
                             label="Del",
-                            callback=lambda _s, _a, row=row: self._confirm_delete(dpg, row),
+                            callback=lambda _s, _a, *, row=row: self._confirm_delete(dpg, row),
                             small=True,
                         )
                         theme.bind(del_btn, theme.DANGER_BUTTON_THEME)
@@ -1128,13 +1128,13 @@ class FeedsView:
                 yes_btn = dpg.add_button(
                     label="Удалить",
                     width=110,
-                    callback=lambda _s, _a, tag=tag: self._delete_confirmed(dpg, row, tag),
+                    callback=lambda _s, _a, *, tag=tag: self._delete_confirmed(dpg, row, tag),
                 )
                 theme.bind(yes_btn, theme.DANGER_BUTTON_THEME)
                 no_btn = dpg.add_button(
                     label="Отмена",
                     width=110,
-                    callback=lambda _s, _a, tag=tag: dpg.configure_item(tag, show=False),
+                    callback=lambda _s, _a, *, tag=tag: dpg.configure_item(tag, show=False),
                 )
                 theme.bind(no_btn, theme.NOT_USE_BUTTON_THEME)
         layout.center_on_screen(tag, 450, 165)

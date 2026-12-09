@@ -228,7 +228,7 @@ def _rebuild_rules_table(dpg) -> None:
             dpg.add_button(
                 label="Удалить",
                 small=True,
-                callback=lambda _s, _a, i=index: _on_remove_rule(i),
+                callback=lambda _s, _a, *, i=index: _on_remove_rule(i),
             )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import time
 from pathlib import Path
@@ -317,3 +318,68 @@ def test_stats_cleanup_and_settings_window_bounds(dpg_context, tmp_path: Path):
         assert collected["appearance"]["slot_assignments"] == [["errors"], []]
     finally:
         store.close()
+
+
+def _dpg_positional_argcount(callback) -> int:
+    """How many positional args DearPyGui fills for this callback.
+
+    Mirrors mvCallbackRegistry.cpp: DPG counts the callback's positional
+    parameters (co_argcount, one less for bound methods) and fills them in
+    order with sender, app_data, user_data.
+    """
+    params = inspect.signature(callback).parameters.values()
+    return sum(
+        1
+        for p in params
+        if p.kind
+        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    )
+
+
+def _buttons_under(tag) -> list:
+    found = []
+    for slot in (0, 1):
+        for child in dpg.get_item_children(tag, slot) or []:
+            if str(dpg.get_item_type(child)).endswith("mvButton"):
+                found.append(child)
+            found.extend(_buttons_under(child))
+    return found
+
+
+def test_mailbox_delete_button_works_under_dpg_binding(dpg_context):
+    """Regression: 'Удалить' must remove the right row when DPG binds args.
+
+    DearPyGui passes callback arguments positionally (sender, app_data,
+    user_data) according to co_argcount, so a captured-default third
+    parameter received user_data=None and _remove_mailbox crashed with
+    TypeError: '<=' not supported between instances of 'int' and 'NoneType'.
+    Captured row data must therefore be keyword-only.
+    """
+    cfg = build_config(
+        {
+            "mailboxes": [
+                {"login": "errors", "role": "errors", "in_feeds": True},
+                {"login": "gone", "role": "inbox", "in_feeds": True},
+                {"login": "extra", "role": "inbox", "in_feeds": False},
+            ],
+            "appearance": {"slots": 2},
+        }
+    )
+    sw = SettingsWindow(cfg, on_save=lambda _d: None)
+    sw.show()
+
+    buttons = _buttons_under(sw._mailboxes_table_tag)
+    assert len(buttons) == 3  # one 'Удалить' button per mailbox row
+
+    # Click the middle row's button exactly the way DPG does: it fills the
+    # callback's positional parameters with (sender, app_data, user_data).
+    cb = dpg.get_item_callback(buttons[1])
+    args = [0, None, None][: _dpg_positional_argcount(cb)]
+    cb(*args)
+
+    logins_after = [mb["login"] for mb in sw._mailboxes_data]
+    assert logins_after == ["errors", "extra"]
+
+    # The dialog must still be in a consistent state for saving.
+    collected = sw.collect_form_dict()
+    assert [mb["login"] for mb in collected["mailboxes"]] == ["errors", "extra"]

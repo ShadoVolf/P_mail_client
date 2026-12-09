@@ -421,7 +421,7 @@ class SettingsWindow:
                 del_btn = dpg.add_button(
                     label="Удалить",
                     small=True,
-                    callback=lambda _s, _a, i=index: self._remove_mailbox(i),
+                    callback=lambda _s, _a, *, i=index: self._remove_mailbox(i),
                 )
                 theme.bind(del_btn, theme.DANGER_BUTTON_THEME)
         self._mailbox_widgets.append(
@@ -449,7 +449,8 @@ class SettingsWindow:
 
     def _remove_mailbox(self, index: int) -> None:
         self._sync_mailboxes_from_widgets()
-        if 0 <= index < len(self._mailboxes_data):
+        # DPG binds callback args positionally; a stray None must not crash here.
+        if isinstance(index, int) and 0 <= index < len(self._mailboxes_data):
             self._mailboxes_data.pop(index)
         self._render_mailboxes()
 
@@ -825,7 +826,7 @@ class SettingsWindow:
                     items=row_items,
                     default_value=default_val,
                     width=360,
-                    callback=lambda _s, val, i=idx, m=row_mapping: self._on_slot_row_changed(
+                    callback=lambda _s, val, *, i=idx, m=row_mapping: self._on_slot_row_changed(
                         i, str(val), m
                     ),
                 )
@@ -940,7 +941,7 @@ class SettingsWindow:
                     dpg.add_text(f"Шаблон #{idx + 1}", color=theme.ACCENT)
                     del_btn = dpg.add_button(
                         label="Удалить",
-                        callback=lambda _s, _a, i=idx: self._remove_template(i),
+                        callback=lambda _s, _a, *, i=idx: self._remove_template(i),
                     )
                     theme.bind(del_btn, theme.DANGER_BUTTON_THEME)
 
@@ -1101,7 +1102,7 @@ class SettingsWindow:
                 w_en = dpg.add_checkbox(label="Включено", default_value=bool(ext_enabled))
                 del_btn = dpg.add_button(
                     label="Удалить",
-                    callback=lambda _s, _a, i=idx: self._remove_extension_entry(i),
+                    callback=lambda _s, _a, *, i=idx: self._remove_extension_entry(i),
                 )
                 theme.bind(del_btn, theme.DANGER_BUTTON_THEME)
                 self._extension_widgets.append((w_name, w_en))

@@ -173,7 +173,7 @@ class CleanupWindow:
                         label=(mb.title or mb.login) + f" ({mb.role})",
                         tag=cb_tag,
                         default_value=self._model.is_selected(mb.login),
-                        callback=lambda _s, val, login=mb.login: self._on_toggle_mb(login, bool(val)),
+                        callback=lambda _s, val, *, login=mb.login: self._on_toggle_mb(login, bool(val)),
                     )
             dpg.add_separator()
             theme.section("Условие")

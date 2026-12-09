@@ -193,13 +193,13 @@ class SlotsWindow:
                     all_btn = dpg.add_button(
                         label="Все",
                         small=True,
-                        callback=lambda _s, _a, i=idx: self._fill_slot_all(i),
+                        callback=lambda _s, _a, *, i=idx: self._fill_slot_all(i),
                     )
                     theme.bind(all_btn, theme.SUBTLE_BUTTON_THEME)
                     clr_btn = dpg.add_button(
                         label="Очистить",
                         small=True,
-                        callback=lambda _s, _a, i=idx: self._clear_slot(i),
+                        callback=lambda _s, _a, *, i=idx: self._clear_slot(i),
                     )
                     theme.bind(clr_btn, theme.SUBTLE_BUTTON_THEME)
 
@@ -227,7 +227,7 @@ class SlotsWindow:
                                         cb = dpg.add_checkbox(
                                             label=lbl,
                                             default_value=(mb.login in assigned),
-                                            callback=lambda _s, _a, i=idx: self._on_checkbox_toggled(i),
+                                            callback=lambda _s, _a, *, i=idx: self._on_checkbox_toggled(i),
                                         )
                                         slot_boxes[mb.login] = cb
                 self._checkboxes.append(slot_boxes)

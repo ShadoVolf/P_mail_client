@@ -275,7 +275,7 @@ class MailClientApp:
             for entry in entries:
                 dpg.add_menu_item(
                     label=str(entry.get("label", "")),
-                    callback=lambda _s, _a, cb=entry.get("callback"): self._on_extension_menu(cb),
+                    callback=lambda _s, _a, *, cb=entry.get("callback"): self._on_extension_menu(cb),
                 )
 
     def _on_extension_menu(self, callback: Any) -> None:
@@ -381,7 +381,7 @@ class MailClientApp:
                                         label=str(preset),
                                         width=-1,
                                         tag=f"{self.MAIN_PANEL_TAG}_preset_{preset}",
-                                        callback=lambda _s, _a, c=preset: self._set_slot_count(c),
+                                        callback=lambda _s, _a, *, c=preset: self._set_slot_count(c),
                                     )
                                     self._preset_btns[preset] = btn
                 self._update_preset_theme()
@@ -961,7 +961,7 @@ class MailClientApp:
                         label="Письмо",
                         small=True,
                         width=72,
-                        callback=lambda _s, _a, login=mb.login: self._open_compose_to(login),
+                        callback=lambda _s, _a, *, login=mb.login: self._open_compose_to(login),
                     )
                     theme.bind(write_btn, theme.SUBTLE_BUTTON_THEME)
                 with dpg.group(horizontal=True):
@@ -969,7 +969,7 @@ class MailClientApp:
                     btn_id = dpg.add_button(
                         label=btn_label,
                         width=90,
-                        callback=lambda _s, _a, login=mb.login: self._on_toggle_feed(login),
+                        callback=lambda _s, _a, *, login=mb.login: self._on_toggle_feed(login),
                     )
                     theme.bind(
                         btn_id,
@@ -982,7 +982,7 @@ class MailClientApp:
                         items=slot_choices,
                         default_value=current_slot_val,
                         width=-1,
-                        callback=lambda _s, val, login=mb.login: self._on_quick_mailbox_to_slot(
+                        callback=lambda _s, val, *, login=mb.login: self._on_quick_mailbox_to_slot(
                             login, str(val)
                         ),
                     )
