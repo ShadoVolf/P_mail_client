@@ -6,7 +6,7 @@ local ``MessageStore`` -- the storage abstraction: the ui layer never
 calls sqlite or poplib directly -- applies the in-feed filters (text,
 period today/week/all) and the column sorting, and counts unread and
 newly fetched messages. ``FeedGrid`` distributes the configured
-mailboxes over the visible feed slots (1, 2 or 4): every selected
+mailboxes over the visible feed slots (any count 1..12): every selected
 mailbox gets a slot of its own while the surplus goes into one
 combined "other" feed. ``FeedBoard`` keeps one model per slot and
 prepares the status-bar notification about new messages per mailbox.
@@ -39,8 +39,8 @@ PERIOD_DAYS: dict[str, Optional[int]] = {
     PERIOD_WEEK: 7,
 }
 
-#: Feed slot counts allowed on the toolbar switch (1, 2 or 2x2 grid).
-ALLOWED_SLOT_COUNTS = (1, 2, 4)
+#: Feed slot counts allowed on the desk: any number from 1 to 12.
+ALLOWED_SLOT_COUNTS = tuple(range(1, 13))
 
 #: Sortable columns of the feed table.
 SORT_COLUMNS = ("date", "from", "subject", "size", "mailbox", "read", "category")
@@ -165,6 +165,7 @@ class FeedModel:
         self._rows: list[FeedRow] = []
         self._known_keys: set[tuple[str, str]] = set()
         self._new_keys: set[tuple[str, str]] = set()
+        self._ever_refreshed: bool = False
         self._text = ""
         self._period = PERIOD_ALL
         self._category = ""
@@ -324,8 +325,12 @@ class FeedModel:
                 fetched.append((mb, row))
 
         keys = {(row["mailbox"], row["uid"]) for _mb, row in fetched}
-        new_keys = keys - self._known_keys if self._known_keys else set()
-        self._known_keys = keys
+        if not self._ever_refreshed:
+            new_keys: set[tuple[str, str]] = set()
+            self._ever_refreshed = True
+        else:
+            new_keys = keys - self._known_keys
+        self._known_keys |= keys
         self._new_keys = new_keys
 
         rows: list[FeedRow] = []
@@ -409,22 +414,56 @@ class FeedAssignment:
 class FeedGrid:
     """Distributes the configured mailboxes over the feed slots.
 
-    Selected mailboxes (``in_feeds``) are placed one per slot; when
+    When explicit ``assignments`` are provided, each slot shows the
+    specified mailboxes (single, combined, or empty). Otherwise
+    selected mailboxes (``in_feeds``) are placed one per slot; when
     there are more of them than slots, the first slots get one mailbox
     each and the surplus is collected into one combined "other" feed
-    on the last slot. Unselected mailboxes never appear in feeds.
+    on the last slot.
     """
 
-    def __init__(self, mailboxes: Sequence[MailboxConfig], slots: int = 4) -> None:
+    def __init__(
+        self,
+        mailboxes: Sequence[MailboxConfig],
+        slots: int = 4,
+        assignments: Optional[Sequence[Sequence[str]]] = None,
+    ) -> None:
         if slots not in ALLOWED_SLOT_COUNTS:
             raise ValueError(
                 f"feed slot count must be one of {ALLOWED_SLOT_COUNTS}, got {slots}"
             )
         self._mailboxes = list(mailboxes)
         self._slots = int(slots)
+        self._assignments = [
+            [str(login).lower().strip() for login in slot if str(login).strip()]
+            for slot in (assignments or [])
+        ]
+
+    @staticmethod
+    def auto_assignments(
+        mailboxes: Sequence[MailboxConfig], slots: int
+    ) -> list[list[str]]:
+        """Return default per-slot login lists matching auto-distribution."""
+        grid = FeedGrid(mailboxes, slots)
+        return [[mb.login for mb in a.mailboxes] for a in grid.distribute()]
 
     def distribute(self) -> list[FeedAssignment]:
-        """Assignments per slot: own mailbox, combined surplus, or empty."""
+        """Assignments per slot: explicit mapping or auto-distribution."""
+        if self._assignments:
+            by_login = {mb.login.lower().strip(): mb for mb in self._mailboxes}
+            result: list[FeedAssignment] = []
+            for index in range(self._slots):
+                raw = self._assignments[index] if index < len(self._assignments) else []
+                seen: set[str] = set()
+                matched: list[MailboxConfig] = []
+                for login in raw:
+                    key = str(login).lower().strip()
+                    if key in by_login and key not in seen:
+                        seen.add(key)
+                        matched.append(by_login[key])
+                result.append(FeedAssignment(tuple(matched)))
+            return result
+
         selected = [mb for mb in self._mailboxes if mb.in_feeds]
         if not selected:
             return [FeedAssignment(()) for _ in range(self._slots)]
@@ -446,13 +485,7 @@ def _now_stub() -> datetime:  # pragma: no cover - default clock
 
 
 class FeedBoard:
-    """All feeds of the screen: one FeedModel per slot plus summaries.
-
-    The board is the model of the whole "feed of feeds" area: it
-    re-distributes the mailboxes when the slot switch changes, asks
-    every feed model to refresh after a fetch, and prepares the
-    status-bar notification about new messages per mailbox.
-    """
+    """All feeds of the screen: one FeedModel per slot plus summaries."""
 
     def __init__(
         self,
@@ -460,12 +493,16 @@ class FeedBoard:
         store: FeedStore,
         *,
         slots: int = 4,
+        assignments: Optional[Sequence[Sequence[str]]] = None,
         now: Optional[Callable[[], datetime]] = None,
     ) -> None:
         self._mailboxes = list(mailboxes)
         self._store = store
         self._now = now or _now_stub
-        self._grid = FeedGrid(self._mailboxes, slots)
+        self._assignments: list[list[str]] = (
+            [list(s) for s in assignments] if assignments else []
+        )
+        self._grid = FeedGrid(self._mailboxes, slots, self._assignments or None)
         self._feeds: list[FeedModel] = []
         self._rebuild_feeds()
 
@@ -478,13 +515,31 @@ class FeedBoard:
 
     @property
     def slots(self) -> int:
-        """Number of visible feed slots (1, 2 or 4)."""
+        """Number of visible feed slots (1..12)."""
         return self._grid._slots
+
+    @property
+    def is_custom_assignments(self) -> bool:
+        """True when explicit per-slot assignments are active."""
+        return bool(self._assignments)
+
+    @property
+    def assignments(self) -> list[list[str]]:
+        """Effective per-slot mailbox login lists."""
+        return [[mb.login for mb in f.mailboxes] for f in self._feeds]
 
     @property
     def feeds(self) -> list[FeedModel]:
         """Feed models per slot (an empty model for an empty slot)."""
         return list(self._feeds)
+
+    def set_assignments(self, assignments: Optional[Sequence[Sequence[str]]]) -> None:
+        """Apply explicit per-slot mailbox assignments (None/[] resets to auto)."""
+        self._assignments = [list(s) for s in assignments] if assignments else []
+        self._grid = FeedGrid(
+            self._mailboxes, self._grid._slots, self._assignments or None
+        )
+        self._rebuild_feeds()
 
     def set_slot_count(self, count: int) -> None:
         """Re-distribute the mailboxes over a new slot count."""
@@ -492,7 +547,12 @@ class FeedBoard:
             raise ValueError(
                 f"feed slot count must be one of {ALLOWED_SLOT_COUNTS}, got {count}"
             )
-        self._grid = FeedGrid(self._mailboxes, count)
+        if self._assignments:
+            trimmed = [list(s) for s in self._assignments[:count]]
+            while len(trimmed) < count:
+                trimmed.append([])
+            self._assignments = trimmed
+        self._grid = FeedGrid(self._mailboxes, count, self._assignments or None)
         self._rebuild_feeds()
 
     def refresh_all(self) -> None:
@@ -522,7 +582,7 @@ class FeedBoard:
         if not new_messages:
             return "новых писем нет"
         parts = ", ".join(
-            f"{mailbox} — {count}" for mailbox, count in new_messages.items()
+            f"{mailbox} - {count}" for mailbox, count in new_messages.items()
         )
         return f"новых писем: {parts}"
 
@@ -533,14 +593,12 @@ class FeedBoard:
 class FeedsView:
     """Renders one feed board with DearPyGui.
 
-    This is the thin GUI layer on top of ``FeedBoard``: a child window
-    per slot with a heading (title plus unread counter), a toolbar
-    (text filter, period preset, column sort, refresh button) and a
-    table of the feed rows. New rows are tinted with the role color.
-    All data operations go through the board model; the callbacks
-    (``on_refresh`` -- "Refresh now", ``on_open`` -- open a message,
-    ``on_delete`` -- delete in the feed) are provided by ui/app.py of
-    step 6/8.
+    Each slot is a pinned, non-overlapping grid window inside the feeds
+    workspace: the window title carries the slot number, assigned feed
+    name, and unread counter. Inside each slot:
+    - Row 1: Slot mailbox assignment selector + refresh button
+    - Row 2 (adaptive): text search, period, category, sort
+    - Table: messages with adaptive columns so nothing clips at any size.
     """
 
     PERIOD_LABELS = {PERIOD_ALL: "всё", PERIOD_TODAY: "сегодня", PERIOD_WEEK: "неделя"}
@@ -554,27 +612,43 @@ class FeedsView:
         "mailbox": "Ящик",
         "read": "Прочитано",
     }
+    ASSIGN_AUTO_LABEL = "Авто (по порядку)"
+    ASSIGN_EMPTY_LABEL = "(пусто — очистить слот)"
+    ASSIGN_SUMMARY_LABEL = "Сводная (все в лентах)"
+    ASSIGN_MULTI_LABEL = "Несколько ящиков..."
 
     def __init__(
         self,
         board: FeedBoard,
         *,
+        all_mailboxes: Optional[Sequence[MailboxConfig]] = None,
         on_refresh: Optional[Callable[[], Any]] = None,
         on_open: Optional[Callable[[FeedRow], Any]] = None,
         on_delete: Optional[Callable[[FeedRow], Any]] = None,
         on_status: Optional[Callable[[str], Any]] = None,
+        on_assign_slot: Optional[Callable[[int, list[str]], Any]] = None,
+        on_reset_slots: Optional[Callable[[], Any]] = None,
+        on_open_slot_manager: Optional[Callable[[], Any]] = None,
     ) -> None:
         self._board = board
+        self._all_mailboxes = (
+            list(all_mailboxes)
+            if all_mailboxes is not None
+            else list(getattr(board, "_mailboxes", []))
+        )
         self._on_refresh = on_refresh
         self._on_open = on_open
         self._on_delete = on_delete
         self._on_status = on_status
+        self._on_assign_slot = on_assign_slot
+        self._on_reset_slots = on_reset_slots
+        self._on_open_slot_manager = on_open_slot_manager
         self._parent = 0
         self._selected: Optional[FeedRow] = None
         self._slot_rects: list[tuple[int, int, int, int]] = []
 
     def build(self, parent: int, slot_rects: Sequence[tuple[int, int, int, int]]) -> None:
-        """Build a child window per slot at the given layout rectangles."""
+        """Build a non-overlapping slot window per slot at the given rectangles."""
         import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
 
         self._parent = parent
@@ -585,23 +659,37 @@ class FeedsView:
             self._build_feed(dpg, index, feed)
         self._register_delete_key(dpg)
 
+    def _layout_signature(self, feed: FeedModel, width: int) -> tuple[bool, bool, tuple[str, ...]]:
+        inner_w = max(180, width - 26)
+        return (inner_w >= 490, inner_w < 380, tuple(self._visible_columns(feed, width)))
+
     def set_slot_rects(self, slot_rects: Sequence[tuple[int, int, int, int]]) -> None:
         """Move/resize the slot windows (viewport resize handler)."""
         import dearpygui.dearpygui as dpg  # lazy
 
+        old_rects = list(self._slot_rects)
         self._slot_rects = list(slot_rects)
-        for index, _feed in enumerate(self._board.feeds):
+        for index, feed in enumerate(self._board.feeds):
             if index >= len(self._slot_rects):
                 break
+            tag = self._feed_tag(index)
+            if not dpg.does_item_exist(tag):
+                continue
             x, y, w, h = self._slot_rects[index]
-            dpg.configure_item(self._feed_tag(index), pos=(x, y), width=w, height=h)
+            dpg.configure_item(tag, pos=(x, y), width=w, height=h)
+            old_w = old_rects[index][2] if index < len(old_rects) else w
+            if self._layout_signature(feed, old_w) != self._layout_signature(feed, w):
+                dpg.delete_item(tag, children_only=True)
+                self._build_toolbar(dpg, index, feed, w, parent=tag)
+                dpg.add_separator(parent=tag)
+                self._build_table(dpg, index, feed)
 
     def set_slot_count(self, count: int) -> None:
-        """Toolbar slot switch (1/2/4): re-distribute and rebuild the slots."""
+        """Re-distribute the mailboxes over a new slot count (1..12)."""
         import dearpygui.dearpygui as dpg  # lazy
 
         self._board.set_slot_count(count)
-        for index in range(len(self._board.feeds) + 4):
+        for index in range(len(self._board.feeds) + 12):
             tag = self._feed_tag(index)
             if dpg.does_item_exist(tag):
                 dpg.delete_item(tag)
@@ -631,80 +719,221 @@ class FeedsView:
     def _table_tag(self, index: int) -> str:
         return f"feeds_table_{index}"
 
-    def _heading_tag(self, index: int) -> str:
-        return f"feeds_heading_{index}"
+    def _slot_width(self, index: int) -> int:
+        if 0 <= index < len(self._slot_rects):
+            return max(180, int(self._slot_rects[index][2]))
+        return 460
 
     def _build_feed(self, dpg, index: int, feed: FeedModel) -> None:
         from p_mail_client.ui import theme
 
         x, y, w, h = self._slot_rects[index]
-        with dpg.child_window(
+        with dpg.window(
             tag=self._feed_tag(index),
-            parent=self._parent,
+            label=self._heading_text(index, feed),
             pos=(x, y),
             width=w,
             height=h,
-            border=True,
-            no_scrollbar=True,
-        ) as card:
-            theme.bind(card, theme.CHILD_WINDOW_THEME)
-            self._build_heading(dpg, index, feed)
-            self._build_toolbar(dpg, index, feed)
+            no_move=True,
+            no_resize=True,
+            no_collapse=True,
+            no_close=True,
+            no_bring_to_front_on_focus=True,
+        ) as slot_win:
+            theme.bind(slot_win, getattr(theme, "SLOT_WINDOW_THEME", theme.CHILD_WINDOW_THEME))
+            self._build_toolbar(dpg, index, feed, w)
             dpg.add_separator()
             self._build_table(dpg, index, feed)
 
-    def _build_heading(self, dpg, index: int, feed: FeedModel) -> None:
-        from p_mail_client.ui import theme
-
-        title = feed.title or "(пустой слот)"
-        accent = theme.ACCENT if feed.is_summary else role_color(feed.role)
-        with dpg.group(horizontal=True):
-            dpg.add_text("●", color=accent)
-            heading_id = dpg.add_text(title, tag=self._heading_tag(index), color=theme.TEXT)
-            theme.bind_font(heading_id, theme.HEADER_FONT_TAG)
-        self._update_heading(dpg, index, feed)
+    def _heading_text(self, index: int, feed: FeedModel) -> str:
+        base = feed.title or "(пусто)"
+        prefix = f"Слот {index + 1}: {base}"
+        if feed.unread_count:
+            return f"{prefix}  •  непрочитано: {feed.unread_count}"
+        return prefix
 
     def _update_heading(self, dpg, index: int, feed: FeedModel) -> None:
-        title = feed.title or "(пустой слот)"
-        if feed.unread_count:
-            title = f"{title}   •   непрочитано: {feed.unread_count}"
-        dpg.set_value(self._heading_tag(index), title)
+        """The window title carries the slot number, feed name and unread count."""
+        title = self._heading_text(index, feed)
+        if dpg.does_item_exist(self._feed_tag(index)):
+            dpg.configure_item(self._feed_tag(index), label=title)
 
-    def _build_toolbar(self, dpg, index: int, feed: FeedModel) -> None:
+    def _mailbox_assign_label(self, mb: MailboxConfig) -> str:
+        title = (mb.title or "").strip()
+        if title and title.lower() != mb.login.lower():
+            return f"{title} ({mb.login})"
+        return mb.login
+
+    def _assignment_options(self, feed: FeedModel) -> tuple[list[str], str, dict[str, list[str]]]:
+        """Return (combo_items, current_label, label_to_logins)."""
+        items: list[str] = [
+            self.ASSIGN_AUTO_LABEL,
+            self.ASSIGN_EMPTY_LABEL,
+            self.ASSIGN_SUMMARY_LABEL,
+        ]
+        mapping: dict[str, list[str]] = {
+            self.ASSIGN_EMPTY_LABEL: [],
+            self.ASSIGN_SUMMARY_LABEL: [
+                mb.login for mb in self._all_mailboxes if mb.in_feeds
+            ] or [mb.login for mb in self._all_mailboxes],
+        }
+        login_to_label: dict[str, str] = {}
+        for mb in self._all_mailboxes:
+            lbl = self._mailbox_assign_label(mb)
+            items.append(lbl)
+            mapping[lbl] = [mb.login]
+            login_to_label[mb.login] = lbl
+        items.append(self.ASSIGN_MULTI_LABEL)
+
+        if not self._board.is_custom_assignments and not feed.mailboxes:
+            current = self.ASSIGN_EMPTY_LABEL if not self._all_mailboxes else self.ASSIGN_AUTO_LABEL
+        elif not feed.mailboxes:
+            current = self.ASSIGN_EMPTY_LABEL
+        elif len(feed.mailboxes) == 1:
+            current = login_to_label.get(
+                feed.mailboxes[0].login, self._mailbox_assign_label(feed.mailboxes[0])
+            )
+            if current not in items:
+                items.insert(1, current)
+                mapping[current] = [feed.mailboxes[0].login]
+        else:
+            custom_lbl = f"Сводная ({len(feed.mailboxes)}): " + ", ".join(
+                mb.login for mb in feed.mailboxes[:3]
+            )
+            if len(feed.mailboxes) > 3:
+                custom_lbl += "..."
+            items.insert(3, custom_lbl)
+            mapping[custom_lbl] = [mb.login for mb in feed.mailboxes]
+            current = custom_lbl
+        return items, current, mapping
+
+    def _build_toolbar(
+        self, dpg, index: int, feed: FeedModel, width: int, *, parent: int | str | None = None
+    ) -> None:
         from p_mail_client.ui import theme
 
-        tag_filter = f"feeds_filter_{index}"
-        with dpg.group(horizontal=True):
-            dpg.add_input_text(
-                hint="Поиск по теме, адресу, тексту...",
-                tag=tag_filter,
-                width=220,
-                callback=lambda sender, _app: self._apply_filter(index, dpg.get_value(sender)),
+        tb_kwargs: dict[str, Any] = {}
+        if parent is not None:
+            tb_kwargs["parent"] = parent
+        inner_w = max(180, width - 26)
+        narrow = inner_w < 380
+
+        # Row 1: Slot mailbox assignment selector + refresh button
+        assign_items, current_assign, assign_map = self._assignment_options(feed)
+        refresh_label = "Обн." if narrow else "Обновить"
+        refresh_w = 54 if narrow else 86
+        assign_w = max(100, inner_w - refresh_w - 10)
+        with dpg.group(horizontal=True, **tb_kwargs):
+            dpg.add_combo(
+                items=assign_items,
+                default_value=current_assign,
+                tag=f"feeds_slot_assign_{index}",
+                width=assign_w,
+                callback=lambda sender, app_data, idx=index, m=assign_map: self._on_slot_assign_changed(
+                    idx, str(app_data), m
+                ),
             )
             refresh_btn = dpg.add_button(
-                label="Обновить",
+                label=refresh_label,
+                width=refresh_w,
                 callback=lambda: self._refresh_now(),
             )
             theme.bind(refresh_btn, theme.ACCENT_BUTTON_THEME)
-        with dpg.group(horizontal=True):
-            dpg.add_combo(
-                items=list(self.PERIOD_LABELS.values()),
-                default_value=self.PERIOD_LABELS[feed.period],
-                width=108,
-                callback=lambda sender, _app: self._apply_period(index, dpg.get_value(sender)),
+
+        # Row 2+: Adaptive search + filters (wraps cleanly on narrow slots)
+        tag_filter = f"feeds_filter_{index}"
+        period_items = list(self.PERIOD_LABELS.values())
+        cat_items = [self.CATEGORY_ALL_LABEL] + list(FEED_CATEGORIES)
+        sort_items = [self.COLUMN_LABELS[c] for c in SORT_COLUMNS]
+
+        if inner_w >= 490:
+            combo_w = 96
+            search_w = max(110, inner_w - 3 * combo_w - 28)
+            with dpg.group(horizontal=True, **tb_kwargs):
+                dpg.add_input_text(
+                    hint="Поиск...",
+                    default_value=feed.text_filter,
+                    tag=tag_filter,
+                    width=search_w,
+                    callback=lambda sender, _app, idx=index: self._apply_filter(
+                        idx, dpg.get_value(sender)
+                    ),
+                )
+                dpg.add_combo(
+                    items=period_items,
+                    default_value=self.PERIOD_LABELS[feed.period],
+                    width=combo_w,
+                    callback=lambda sender, _app, idx=index: self._apply_period(
+                        idx, dpg.get_value(sender)
+                    ),
+                )
+                dpg.add_combo(
+                    items=cat_items,
+                    default_value=feed.category_filter or self.CATEGORY_ALL_LABEL,
+                    width=combo_w,
+                    callback=lambda sender, _app, idx=index: self._apply_category(
+                        idx, dpg.get_value(sender)
+                    ),
+                )
+                dpg.add_combo(
+                    items=sort_items,
+                    default_value=self.COLUMN_LABELS[feed.sort_column],
+                    width=combo_w,
+                    callback=lambda sender, _app, idx=index: self._apply_sort(
+                        idx, dpg.get_value(sender)
+                    ),
+                )
+        else:
+            dpg.add_input_text(
+                hint="Поиск по теме, адресу, тексту...",
+                default_value=feed.text_filter,
+                tag=tag_filter,
+                width=-1,
+                **tb_kwargs,
+                callback=lambda sender, _app, idx=index: self._apply_filter(
+                    idx, dpg.get_value(sender)
+                ),
             )
-            dpg.add_combo(
-                items=[self.CATEGORY_ALL_LABEL] + list(FEED_CATEGORIES),
-                default_value=feed.category_filter or self.CATEGORY_ALL_LABEL,
-                width=112,
-                callback=lambda sender, _app: self._apply_category(index, dpg.get_value(sender)),
-            )
-            dpg.add_combo(
-                items=[self.COLUMN_LABELS[c] for c in SORT_COLUMNS],
-                default_value=self.COLUMN_LABELS[feed.sort_column],
-                width=116,
-                callback=lambda sender, _app: self._apply_sort(index, dpg.get_value(sender)),
-            )
+            combo_w = max(62, (inner_w - 18) // 3)
+            with dpg.group(horizontal=True, **tb_kwargs):
+                dpg.add_combo(
+                    items=period_items,
+                    default_value=self.PERIOD_LABELS[feed.period],
+                    width=combo_w,
+                    callback=lambda sender, _app, idx=index: self._apply_period(
+                        idx, dpg.get_value(sender)
+                    ),
+                )
+                dpg.add_combo(
+                    items=cat_items,
+                    default_value=feed.category_filter or self.CATEGORY_ALL_LABEL,
+                    width=combo_w,
+                    callback=lambda sender, _app, idx=index: self._apply_category(
+                        idx, dpg.get_value(sender)
+                    ),
+                )
+                dpg.add_combo(
+                    items=sort_items,
+                    default_value=self.COLUMN_LABELS[feed.sort_column],
+                    width=combo_w,
+                    callback=lambda sender, _app, idx=index: self._apply_sort(
+                        idx, dpg.get_value(sender)
+                    ),
+                )
+
+    def _on_slot_assign_changed(
+        self, index: int, label: str, mapping: dict[str, list[str]]
+    ) -> None:
+        if label == self.ASSIGN_MULTI_LABEL:
+            if callable(self._on_open_slot_manager):
+                self._on_open_slot_manager()
+            return
+        if label == self.ASSIGN_AUTO_LABEL:
+            if callable(self._on_reset_slots):
+                self._on_reset_slots()
+            return
+        if label in mapping and callable(self._on_assign_slot):
+            self._on_assign_slot(index, list(mapping[label]))
 
     def _refresh_now(self) -> None:
         if self._on_refresh is not None:
@@ -753,23 +982,34 @@ class FeedsView:
                 self._rebuild_table(dpg, index, feed)
                 return
 
+    def _visible_columns(self, feed: FeedModel, width: int) -> list[str]:
+        columns = ["read", "date"]
+        if width >= 330:
+            columns.append("from")
+        if feed.is_summary:
+            columns.append("mailbox")
+        columns.append("subject")
+        if width >= 380:
+            columns.append("category")
+        if width >= 540:
+            columns.append("size")
+        columns.append("actions")
+        return columns
+
     def _build_table(self, dpg, index: int, feed: FeedModel) -> None:
         table = self._table_tag(index)
         if dpg.does_item_exist(table):
             dpg.delete_item(table)
-        columns = ["read", "date", "from", "subject", "category", "size"]
-        if feed.is_summary:
-            columns.insert(3, "mailbox")
-        columns.append("actions")
-        # parent is passed explicitly: the table is (re)built from
-        # refresh() too, outside of the child_window context manager.
+        slot_w = self._slot_width(index)
+        columns = self._visible_columns(feed, slot_w)
+        compact = slot_w < 400
         fixed_widths = {
-            "read": 26,
-            "date": 116,
-            "mailbox": 100,
-            "category": 84,
-            "size": 62,
-            "actions": 112,
+            "read": 22,
+            "date": 88 if compact else 112,
+            "mailbox": 84,
+            "category": 76,
+            "size": 56,
+            "actions": 84 if compact else 112,
         }
         with dpg.table(
             tag=table,
@@ -792,24 +1032,33 @@ class FeedsView:
                         init_width_or_weight=fixed_widths[column],
                     )
                 else:
-                    weight = 1.8 if column == "subject" else 1.1
+                    weight = 1.9 if column == "subject" else 1.0
                     dpg.add_table_column(label=label, init_width_or_weight=weight)
-        self._build_table_rows(dpg, index, feed)
+        self._build_table_rows(dpg, index, feed, columns=columns, compact=compact)
 
     def _rebuild_table(self, dpg, index: int, feed: FeedModel) -> None:
         self._build_table(dpg, index, feed)
 
-    def _build_table_rows(self, dpg, index: int, feed: FeedModel) -> None:
+    def _build_table_rows(
+        self,
+        dpg,
+        index: int,
+        feed: FeedModel,
+        *,
+        columns: Optional[list[str]] = None,
+        compact: bool = False,
+    ) -> None:
         from p_mail_client.ui import theme
 
         table = self._table_tag(index)
-        columns = ["read", "date", "from", "subject", "category", "size"]
-        if feed.is_summary:
-            columns.insert(3, "mailbox")
+        if columns is None:
+            columns = self._visible_columns(feed, self._slot_width(index))
+        data_cols = [c for c in columns if c != "actions"]
+        open_label = "Откр" if compact else "Открыть"
         for row in feed.rows:
             with dpg.table_row(parent=table):
-                for column in columns:
-                    text, color = self._cell_text(row, column)
+                for column in data_cols:
+                    text, color = self._cell_text(row, column, compact=compact)
                     if color is not None:
                         dpg.add_text(text, color=color)
                     else:
@@ -817,7 +1066,7 @@ class FeedsView:
                 with dpg.table_cell():
                     with dpg.group(horizontal=True):
                         open_btn = dpg.add_button(
-                            label="Открыть",
+                            label=open_label,
                             callback=lambda _s, _a, row=row: self._open_row(row),
                             small=True,
                         )
@@ -832,7 +1081,7 @@ class FeedsView:
     # -- row actions (open, delete with confirmation) ------------------
 
     def _open_row(self, row: FeedRow) -> None:
-        """Select the row and notify the application (double click open)."""
+        """Select the row and notify the application."""
         self._selected = row
         if self._on_open is not None:
             self._on_open(row)
@@ -855,10 +1104,11 @@ class FeedsView:
 
     def _confirm_delete(self, dpg, row: FeedRow) -> None:
         """Ask for a confirmation, then delegate the deletion to the app."""
+        from p_mail_client.ui import layout, theme
+
         tag = "feeds_delete_confirm"
         if dpg.does_item_exist(tag):
             dpg.delete_item(tag)
-        from p_mail_client.ui import theme
 
         with dpg.window(
             tag=tag,
@@ -866,10 +1116,10 @@ class FeedsView:
             modal=True,
             no_resize=True,
             width=450,
-            height=155,
+            height=165,
         ):
             dpg.add_text(
-                f"Удалить письмо \"{row.subject}\" ({row.mailbox}) на сервере?",
+                f"Удалить письмо «{row.subject}» ({row.mailbox}) на сервере?",
                 wrap=415,
             )
             dpg.add_spacer(height=4)
@@ -887,6 +1137,7 @@ class FeedsView:
                     callback=lambda _s, _a, tag=tag: dpg.configure_item(tag, show=False),
                 )
                 theme.bind(no_btn, theme.NOT_USE_BUTTON_THEME)
+        layout.center_on_screen(tag, 450, 165)
 
     def _delete_confirmed(self, dpg, row: FeedRow, tag: str) -> None:
         if self._on_delete is not None:
@@ -894,25 +1145,25 @@ class FeedsView:
         self._selected = None
         dpg.configure_item(tag, show=False)
 
-    def _cell_text(self, row: FeedRow, column: str) -> tuple[str, Optional[tuple[int, int, int, int]]]:
+    def _cell_text(
+        self, row: FeedRow, column: str, *, compact: bool = False
+    ) -> tuple[str, Optional[tuple[int, int, int, int]]]:
         """Text and tint of one table cell; new rows get the role color."""
+        tint = role_color(row.role) if row.is_new else None
         if column == "read":
             return ("*" if not row.is_read else ""), None
         if column == "date":
-            text = (
-                row.date_dt.astimezone().strftime("%d.%m.%Y %H:%M")
-                if row.date_dt
-                else "-"
-            )
-            return (text, role_color(row.role) if row.is_new else None)
+            fmt = "%d.%m %H:%M" if compact else "%d.%m.%Y %H:%M"
+            text = row.date_dt.astimezone().strftime(fmt) if row.date_dt else "-"
+            return (text, tint)
         if column == "from":
-            return (row.from_, role_color(row.role) if row.is_new else None)
+            return (row.from_, tint)
         if column == "subject":
-            return (row.subject, role_color(row.role) if row.is_new else None)
+            return (row.subject, tint)
         if column == "category":
-            return (row.category or "-", role_color(row.role) if row.is_new else None)
+            return (row.category or "-", tint)
         if column == "size":
-            return (f"{row.size}", role_color(row.role) if row.is_new else None)
+            return (f"{row.size}", tint)
         if column == "mailbox":
-            return (row.mailbox, role_color(row.role) if row.is_new else None)
+            return (row.mailbox, tint)
         return ("", None)

@@ -1,4 +1,9 @@
-"""Adaptive viewport layout helpers (ported from _layout.py)."""
+"""Adaptive viewport layout helpers (ported from _layout.py).
+
+Also hosts the desk layout of the free feed slot windows: the slot
+grid shape follows the slot count (1..12) and the rectangles always
+fill the available screen area, so the size adapts automatically.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +15,59 @@ import dearpygui.dearpygui as dpg
 DEFAULT_SCREEN_WIDTH = 1280
 DEFAULT_SCREEN_HEIGHT = 800
 SUPPORTED_FEED_COUNTS = (1, 2, 4)
+#: Allowed slot counts of the appearance settings (1..12).
+MAX_SLOT_COUNT = 12
+
+
+def allowed_slot_counts() -> tuple[int, ...]:
+    """All slot counts supported by the desk layout (1..12)."""
+    return tuple(range(1, MAX_SLOT_COUNT + 1))
+
+
+def slot_grid_shape(count: int) -> tuple[int, int]:
+    """Grid shape (columns, rows) for ``count`` slots.
+
+    Near-square grid: 1 -> (1,1), 2 -> (2,1), 3 -> (2,2) with the last
+    cell spanning, 4 -> (2,2), 6 -> (3,2), 9 -> (3,3), 12 -> (4,3).
+    """
+    count = max(1, min(int(count), MAX_SLOT_COUNT))
+    cols = int(round(count ** 0.5))
+    if cols * cols < count:
+        cols += 1
+    # balance wide grids: 4 -> (2,2) rather than (4,1)
+    while cols > 1 and int(-(-count // cols)) < cols - 1:
+        cols -= 1
+    rows = int(-(-count // cols))
+    return (cols, rows)
+
+
+def compute_slot_rects(count: int, area: "Rect", *, gap: int = 8) -> list["Rect"]:
+    """Auto-fit rectangles for ``count`` free slot windows inside ``area``.
+
+    The grid shape follows the slot count and the rectangles always
+    fill the whole area: the size adapts to the placement on the
+    current screen automatically. A not-full last row keeps the same
+    cell size and simply stays shorter.
+    """
+    if area.width <= 0 or area.height <= 0:
+        raise ValueError("area must have positive width and height")
+    count = max(1, min(int(count), MAX_SLOT_COUNT))
+    cols, rows = slot_grid_shape(count)
+    col_w = max(1, (area.width - (cols - 1) * gap) // cols)
+    row_h = max(1, (area.height - (rows - 1) * gap) // rows)
+    rects: list["Rect"] = []
+    for index in range(count):
+        col = index % cols
+        row = index // cols
+        rects.append(
+            Rect(
+                x=area.x + col * (col_w + gap),
+                y=area.y + row * (row_h + gap),
+                width=col_w,
+                height=row_h,
+            )
+        )
+    return rects
 
 
 @dataclass(frozen=True)
@@ -82,9 +140,9 @@ def compute_main_layout(
     width: int,
     height: int,
     *,
-    menu_height: int = 30,
-    status_height: int = 38,
-    padding: int = 12,
+    menu_height: int = 28,
+    status_height: int = 52,
+    padding: int = 10,
     gap: int = 10,
     left_ratio: float = 0.25,
 ) -> MainLayout:
@@ -152,6 +210,28 @@ def feed_layout(area: Rect, count: int = 4, *, gap: int = 8) -> list[Rect]:
     ]
 
 
+def clamp_rect(
+    rect: Rect,
+    screen_w: int | None = None,
+    screen_h: int | None = None,
+    *,
+    margin: int = 8,
+    top_margin: int = 32,
+) -> Rect:
+    """Clamp ``rect`` so it stays completely inside the viewport."""
+    if screen_w is None or screen_h is None:
+        cur_w, cur_h = screen_size()
+        screen_w = cur_w if screen_w is None else screen_w
+        screen_h = cur_h if screen_h is None else screen_h
+    max_w = max(200, int(screen_w) - 2 * margin)
+    max_h = max(160, int(screen_h) - top_margin - margin)
+    w = min(max(120, rect.width), max_w)
+    h = min(max(100, rect.height), max_h)
+    x = max(margin, min(rect.x, int(screen_w) - margin - w))
+    y = max(top_margin, min(rect.y, int(screen_h) - margin - h))
+    return Rect(x=x, y=y, width=w, height=h)
+
+
 def dialog_rect(
     screen_w: int | None = None,
     screen_h: int | None = None,
@@ -172,9 +252,9 @@ def dialog_rect(
     w = max(min_w, min(max_w, int(round(screen_w * width_ratio))))
     h = max(min_h, min(max_h, int(round(screen_h * height_ratio))))
     w = min(w, max(200, screen_w - 24))
-    h = min(h, max(200, screen_h - 24))
-    x = max(0, (screen_w - w) // 2)
-    y = max(0, (screen_h - h) // 2)
+    h = min(h, max(180, screen_h - 44))
+    x = max(12, (screen_w - w) // 2)
+    y = max(32, (screen_h - h) // 2)
     return Rect(x=x, y=y, width=w, height=h)
 
 

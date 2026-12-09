@@ -22,7 +22,14 @@ from p_mail_client.cleaner import (
     CleanupReport,
     cleanup_mailboxes,
 )
-from p_mail_client.config import Config, ConfigError, build_config, load_config, save_config
+from p_mail_client.config import (
+    Config,
+    ConfigError,
+    MailboxConfig,
+    build_config,
+    load_config,
+    save_config,
+)
 from p_mail_client.dblog import (
     DbLogError,
     LogWriter,
@@ -106,6 +113,21 @@ class _ExtensionFeedStore:
         return rows[start:] if limit is None else rows[start : start + int(limit)]
 
 
+def _role_from_db_text(func: str, description: str = "") -> str:
+    """Guess a client role from a DB row func/description text."""
+    text = f"{func or ''} {description or ''}".lower()
+    if 'error' in text or 'ошибк' in text or 'авар' in text:
+        return "errors"
+    if 'warn' in text or 'предупрежд' in text or 'лазурит' in text:
+        return "warnings"
+    if any(
+        key in text
+        for key in ('report', 'отчет', 'отчёт', 'статистик', 'stat', 'log', 'журнал')
+    ):
+        return "stats"
+    return "custom"
+
+
 def _filter_rows(
     rows: Any,
     *,
@@ -124,21 +146,21 @@ def _filter_rows(
             continue
         row = dict(raw)
         row.setdefault("mailbox", mailbox)
-        row.setdefault("uid", "")
-        row.setdefault("subject", "")
-        row.setdefault("from_", "")
+        row.setdefault('uid', "")
+        row.setdefault('subject', "")
+        row.setdefault('from_', "")
         row.setdefault("size", 0)
         row.setdefault("is_read", 0)
-        row.setdefault("category", "")
-        row.setdefault("severity", "")
+        row.setdefault('category', "")
+        row.setdefault('severity', "")
         row.setdefault("date_ts", 0.0)
         if needle:
             haystack = " ".join(
-                str(row.get(key, "") or "") for key in ("subject", "from_", "body")
+                str(row.get(key, "") or "") for key in ('subject', 'from_', 'body')
             ).casefold()
             if needle not in haystack:
                 continue
-        if category is not None and str(row.get("category", "") or "") != str(category):
+        if category is not None and str(row.get('category', "") or "") != str(category):
             continue
         if is_read is not None and bool(row.get("is_read")) != bool(is_read):
             continue
@@ -152,7 +174,7 @@ def _filter_rows(
                 continue
         filtered.append(row)
     filtered.sort(
-        key=lambda row: (row.get("date_ts") is None, float(row["date_ts"]) if row.get("date_ts") is not None else 0.0),
+        key=lambda row: (row.get('date_ts') is None, float(row['date_ts']) if row.get('date_ts') is not None else 0.0),
         reverse=True,
     )
     return filtered
@@ -200,6 +222,11 @@ class AppController:
         self._extensions = ExtensionRegistry(on_error=self._on_extension_error)
         self._extension_report = ExtensionLoadReport()
         self._load_extensions()
+        # step 17: background connection status (SMTP/POP3/LLM) for the
+        # main status bar; results are produced by a worker thread and
+        # consumed by the GUI through drain_connection_results()
+        self._conn_guard = threading.Lock()
+        self._connection_results: Optional[list] = None
 
     @property
     def config(self) -> Config:
@@ -251,7 +278,7 @@ class AppController:
             except StorageError:
                 pass
         if latest is None:
-            return "—"
+            return "-"
         return datetime.fromtimestamp(latest).strftime("%H:%M:%S")
 
     def seconds_until_next_fetch(self) -> int:
@@ -267,6 +294,22 @@ class AppController:
         mb = self._config.mailbox(login)
         if mb is not None:
             mb.in_feeds = not mb.in_feeds
+            assignments = getattr(self._config.appearance, "slot_assignments", [])
+            if assignments:
+                key = mb.login.lower().strip()
+                if not mb.in_feeds:
+                    self._config.appearance.slot_assignments = [
+                        [item for item in slot if item != key] for slot in assignments
+                    ]
+                elif not any(key in slot for slot in assignments):
+                    placed = False
+                    for slot in assignments:
+                        if not slot:
+                            slot.append(key)
+                            placed = True
+                            break
+                    if not placed and assignments:
+                        assignments[-1].append(key)
             save_config(self._config_path, self._config)
         return self._config
 
@@ -289,11 +332,11 @@ class AppController:
             self._dblog = build_dblog(new_config.mysql_log, on_error=self._queue_dblog_notice)
             old_writer.close()
         # step 15: the settings change lands in the journal
-        self.log_event("info", "настройки", detail="конфигурация сохранена и применена")
+        self.log_event('info', 'настройки', detail="конфигурация сохранена и применена")
         # step 16: extensions reload when their settings changed
         if extensions_changed:
             self._load_extensions()  # reads the new config
-            self.log_event("info", "расширение", detail=self._extension_report.status_text())
+            self.log_event('info', 'расширение', detail=self._extension_report.status_text())
             self._ui_reports.append(self._extension_report)
         # step 9: the new interval applies without restarting the scheduler
         if self._scheduler is not None and self._scheduler.is_running:
@@ -353,16 +396,16 @@ class AppController:
         # step 15: every fetch result lands in the MySQL journal
         for result in report.results:
             if result.failed:
-                self.log_event("error", "выборка", result.mailbox, result.error)
+                self.log_event('error', 'выборка', result.mailbox, result.error)
             elif result.new_count:
                 self.log_event(
-                    "info", "выборка", result.mailbox, f"новых: {result.new_count}"
+                    'info', 'выборка', result.mailbox, f"новых: {result.new_count}"
                 )
         # step 16: extension notifiers over the fresh messages
         if fresh and self._extensions.has_notifiers():
             for login, message in fresh:
                 for text in self._extensions.collect_notifications(login, message):
-                    self.log_event("info", "расширение", login, text)
+                    self.log_event('info', 'расширение', login, text)
                     self._ui_reports.append(ExtensionsNotice(text))
         # step 16: post fetch handlers of the extensions
         self._extensions.dispatch_post_fetch(report)
@@ -425,7 +468,7 @@ class AppController:
         return self._stats.export_csv(path, summary)
 
     def brief_stats_text(self) -> str:
-        """Short status bar summary: "писем: N, за день: M" (2 s cache)."""
+        """Short status bar summary: 'писем: N, за день: M' (2 s cache)."""
         now = time.time()
         cached_at, cached_text = self._brief_stats_cache
         if cached_text and now - cached_at < 2.0:
@@ -445,7 +488,7 @@ class AppController:
     def refresh_now(self) -> str:
         """Manual refresh from the GUI: one guarded fetch pass right now."""
         if not self._fetch_guard.acquire(blocking=False):
-            return "выборка уже выполняется — пропущено"
+            return "выборка уже выполняется - пропущено"
         try:
             return self.fetch_all_mailboxes().status_text()
         finally:
@@ -460,7 +503,7 @@ class AppController:
         keep_unread: bool,
         dry_run: bool,
     ) -> list[CleanupReport]:
-        """Clean the given mailboxes by age (dialog «Очистка», step 11)."""
+        """Clean the given mailboxes by age (dialog 'Очистка', step 11)."""
         reports: list[CleanupReport] = cleanup_mailboxes(
             self._config,
             self._store,
@@ -472,9 +515,9 @@ class AppController:
         # step 15: every cleanup pass lands in the MySQL journal
         for report in reports:
             if report.failed:
-                self.log_event("error", "очистка", report.mailbox, report.error)
+                self.log_event('error', 'очистка', report.mailbox, report.error)
             else:
-                prefix = "предпросмотр: " if report.dry_run else ""
+                prefix = 'предпросмотр: ' if report.dry_run else ""
                 self.log_event(
                     "info",
                     "очистка",
@@ -522,6 +565,150 @@ class AppController:
 
     # -- step 12: LLM connection, analysis, manual reclassification ---------
 
+    def set_slot_count(self, count: int) -> Config:
+        """Persist the appearance slot count and return the updated config."""
+        new_count = int(min(12, max(1, int(count))))
+        self._config.appearance.slots = new_count
+        assignments = getattr(self._config.appearance, "slot_assignments", [])
+        if assignments:
+            trimmed = [list(s) for s in assignments[:new_count]]
+            while len(trimmed) < new_count:
+                trimmed.append([])
+            self._config.appearance.slot_assignments = trimmed
+        save_config(self._config_path, self._config)
+        return self._config
+
+    def set_slot_assignments(
+        self, assignments: list[list[str]], slots: Optional[int] = None
+    ) -> Config:
+        """Persist explicit per-slot mailbox assignments (or [] for auto)."""
+        if slots is not None:
+            self._config.appearance.slots = int(min(12, max(1, int(slots))))
+        target_slots = self._config.appearance.slots
+        if not assignments:
+            self._config.appearance.slot_assignments = []
+        else:
+            cleaned: list[list[str]] = []
+            for slot in assignments[:target_slots]:
+                seen: set[str] = set()
+                items: list[str] = []
+                for raw in slot:
+                    login = str(raw).lower().strip()
+                    if login and login not in seen:
+                        seen.add(login)
+                        items.append(login)
+                cleaned.append(items)
+            while len(cleaned) < target_slots:
+                cleaned.append([])
+            self._config.appearance.slot_assignments = cleaned
+            # Keep in_feeds in sync when a mailbox is explicitly assigned
+            assigned_logins = {login for slot in cleaned for login in slot}
+            for mb in self._config.mailboxes:
+                if mb.login in assigned_logins:
+                    mb.in_feeds = True
+        save_config(self._config_path, self._config)
+        self.log_event("info", "настройки", detail="обновлено назначение ящиков в слоты")
+        return self._config
+
+    def assign_slot(self, slot_index: int, logins: list[str]) -> Config:
+        """Assign one slot to the given mailbox logins and persist config."""
+        from p_mail_client.ui.feeds import FeedGrid
+
+        slots = int(min(12, max(1, self._config.appearance.slots)))
+        if slot_index < 0 or slot_index >= slots:
+            return self._config
+        current = list(getattr(self._config.appearance, "slot_assignments", []) or [])
+        if not current:
+            current = FeedGrid.auto_assignments(self._config.mailboxes, slots)
+        while len(current) < slots:
+            current.append([])
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for raw in logins:
+            key = str(raw).lower().strip()
+            if key and key not in seen:
+                seen.add(key)
+                cleaned.append(key)
+        current[slot_index] = cleaned
+        return self.set_slot_assignments(current, slots=slots)
+
+    def reset_slot_assignments(self) -> Config:
+        """Reset slot assignments back to automatic distribution."""
+        return self.set_slot_assignments([])
+
+    def add_mailbox_row(self) -> str:
+        """Add one empty mailbox row to the config table (menu 'Ящики').
+
+        The new row carries no content: empty password, no custom title,
+        hidden from the feeds until it is configured. The config is
+        saved right away so the row survives a restart.
+        """
+        index = len(self._config.mailboxes) + 1
+        while self._config.mailbox(f"mailbox_{index}") is not None:
+            index += 1
+        login = f"mailbox_{index}"
+        self._config.mailboxes.append(
+            MailboxConfig(login=login, password="", role="inbox", title="", in_feeds=False)
+        )
+        try:
+            save_config(self._config_path, self._config)
+        except Exception as exc:
+            return f"строка {login} добавлена, но конфиг не сохранен: {exc}"
+        return f"добавлена строка ящика {login} (настройте его в 'Настройки -> Ящики и роли')"
+
+    def autoregister_db_mailboxes(self) -> str:
+        """Auto-register the special-function mailboxes of the server DB.
+
+        Reads the enabled rows of ``mail_server_mailboxes`` (the same
+        MySQL section as the journal), keeps only the rows with a
+        special function (``func`` filled) and appends them to the
+        client config with a role guessed from the function text and
+        the feeds enabled. Already present logins are skipped. The
+        config is saved right away; the result is a readable summary.
+        """
+        from p_mail_client.dblog import DbLogError, fetch_server_mailboxes
+
+        try:
+            boxes = fetch_server_mailboxes(self._config.mysql_log)
+        except DbLogError as exc:
+            return f"авторегистрация невозможна: {exc}"
+        added: list[str] = []
+        skipped: list[str] = []
+        for box in boxes:
+            login = str(box.get('login', "") or "").strip().lower()
+            if not login:
+                continue
+            func = str(box.get('func', "") or "").strip()
+            if not func:
+                skipped.append(f"{login}: нет спец функции")
+                continue
+            if self._config.mailbox(login) is not None:
+                skipped.append(f"{login}: уже есть")
+                continue
+            role = _role_from_db_text(func, str(box.get('description', "") or ""))
+            title = str(box.get('description', "") or "").strip() or login
+            self._config.mailboxes.append(
+                MailboxConfig(
+                    login=login,
+                    password=str(box.get('password', "") or ""),
+                    role=role,
+                    title=title,
+                    in_feeds=True,
+                )
+            )
+            added.append(f"{login} ({role})")
+        if not added:
+            text = "авторегистрация: специальных ящиков не найдено"
+        else:
+            try:
+                save_config(self._config_path, self._config)
+            except Exception as exc:
+                return f"авторегистрация: конфиг не сохранен: {exc}"
+            text = f"авторегистрация: добавлено {len(added)}: " + ", ".join(added)
+        if skipped:
+            text += f"; пропущено {len(skipped)}: " + "; ".join(skipped[:4])
+        return text
+
     def llm_client(self) -> Optional[LlmClient]:
         """Build the LLM client from the current settings (or None when off)."""
         llm = self._config.llm
@@ -536,14 +723,30 @@ class AppController:
         )
 
     def llm_healthcheck(self) -> str:
-        """Connection test for the LLM window; errors become readable text."""
-        client = self.llm_client()
-        if client is None:
-            return "LLM отключён в настройках (llm.enabled=false)"
-        try:
-            return client.healthcheck()
-        except LlmError as exc:
-            return f"ошибка: {exc}"
+        """Connection test for the LLM window; errors become readable text.
+
+        The endpoint is probed even when the LLM is disabled in the
+        saved config, so the window reports the real service state
+        ('LLM ON' / 'LLM OFF' with a reason) instead of only saying
+        that the feature is switched off.
+        """
+        llm = self._config.llm
+        from p_mail_client.net.healthcheck import _llm_check
+
+        result = _llm_check(
+            {
+                "enabled": llm.enabled,
+                "base_url": llm.base_url,
+                "model": llm.model,
+                "api_key": llm.api_key,
+                "timeout_seconds": llm.timeout_seconds,
+            }
+        )
+        if result.ok:
+            if result.disabled:
+                return f"LLM ON (сервис доступен): {result.detail}"
+            return f"LLM ON: {result.detail}"
+        return f"LLM OFF: {result.detail}"
 
     def analyze_mailbox(
         self,
@@ -551,7 +754,7 @@ class AppController:
         only_new: bool = True,
         on_progress=None,
     ) -> ClassifyReport:
-        """Batch LLM analysis of one mailbox (menu «LLM», step 12).
+        """Batch LLM analysis of one mailbox (menu 'LLM', step 12).
 
         When the LLM is disabled but an extension registered an
         alternative classifier (step 16), that classifier runs instead.
@@ -579,7 +782,7 @@ class AppController:
             return ClassifyReport(mailbox=str(login).lower(), error=str(exc))
 
     def unknown_messages(self, login: str) -> list[dict]:
-        """Cached messages with the category "unknown" of one mailbox."""
+        """Cached messages with the category 'unknown' of one mailbox."""
         try:
             return self._store.get_messages(login, category="unknown")
         except StorageError:
@@ -588,7 +791,7 @@ class AppController:
     def reclassify_message(self, mailbox: str, uid: str, category: str) -> str:
         """Assign a manual category to one message (reclassification)."""
         value = str(category).strip().lower()
-        if value not in ("error", "warning", "report", "junk", "unknown"):
+        if value not in ('error', 'warning', 'report', 'junk', 'unknown'):
             return f"неизвестная категория: {value!r}"
         try:
             updated = self._store.set_classification(mailbox, uid, value, "")
@@ -645,11 +848,11 @@ class AppController:
                         "info",
                         "автоответ",
                         login,
-                        f"шаблон «{outcome.template}», кому: {outcome.recipient}",
+                        f"шаблон '{outcome.template}', кому: {outcome.recipient}",
                     )
                 elif outcome.error:
                     self.log_event(
-                        "error", "автоответ", login, f"{outcome.uid}: {outcome.error}"
+                        'error', 'автоответ', login, f"{outcome.uid}: {outcome.error}"
                     )
             if report.error:
                 combined.errors.append(f"{login}: {report.error}")
@@ -664,7 +867,7 @@ class AppController:
 
     def close(self) -> None:
         # step 15: the exit event is flushed by the writer's close() below
-        self.log_event("info", "выход")
+        self.log_event('info', 'выход')
         self.stop_background_fetch()
         self.stop_auto_cleanup()
         self._store.close()
@@ -701,12 +904,12 @@ class AppController:
         return self._dblog.recent(limit, level=level, mailbox=mailbox)
 
     def dblog_status_text(self) -> str:
-        """Short journal state for the status bar ("журнал MySQL: ...")."""
+        """Short journal state for the status bar ('журнал MySQL: ...')."""
         m = self._config.mysql_log
         if not m.enabled:
             return "журнал MySQL: выкл"
         text = f"журнал MySQL: {m.host}:{m.port}/{m.database}"
-        last_error = str(getattr(self._dblog, "last_error", "") or "")
+        last_error = str(getattr(self._dblog, 'last_error', "") or "")
         if last_error:
             text += f" (последняя ошибка: {last_error})"
         return text
@@ -729,11 +932,143 @@ class AppController:
         except DbLogError as exc:
             return f"ошибка: {exc}"
 
+    def server_checks_from_dict(self, data: dict) -> list:
+        """SMTP/POP3/LLM check results from settings-window form values."""
+        from p_mail_client.net.healthcheck import connection_checks_from_dict as _check
+
+        return _check(data)
+
+    # -- step 17: background connection status of the main window ------------
+
+    def _connection_form_data(self) -> dict:
+        """Plain dict for the healthcheck built from the current config."""
+        srv = self._config.server
+        llm = self._config.llm
+        return {
+            "smtp_host": srv.smtp_host,
+            "smtp_port": srv.smtp_port,
+            "pop3_host": srv.pop3_host,
+            "pop3_port": srv.pop3_port,
+            "timeout_seconds": srv.timeout_seconds,
+            "mailboxes": [
+                {"login": mb.login, "password": mb.password}
+                for mb in self._config.mailboxes[:1]
+            ],
+            "llm": {
+                "enabled": llm.enabled,
+                "base_url": llm.base_url,
+                "model": llm.model,
+                "api_key": llm.api_key,
+                "timeout_seconds": llm.timeout_seconds,
+            },
+        }
+
+    def start_connection_checks(self) -> None:
+        """Run the SMTP/POP3/LLM checks in a background thread.
+
+        A pass in progress is skipped (non-blocking guard). The results
+        land in :attr:`_connection_results` and reach the GUI through
+        :meth:`drain_connection_results` - DearPyGui is never touched
+        from the worker thread.
+        """
+        if not self._conn_guard.acquire(blocking=False):
+            return
+
+        def _worker() -> None:
+            try:
+                from p_mail_client.net.healthcheck import (
+                    CheckResult,
+                    connection_checks_from_dict as _check,
+                )
+
+                try:
+                    results: list = _check(self._connection_form_data())
+                except Exception as exc:  # never break the app by a check
+                    results = [
+                        CheckResult("SMTP", False, f"ошибка проверки: {exc}"),
+                        CheckResult("POP3", False, f"ошибка проверки: {exc}"),
+                    ]
+                self._connection_results = results
+            finally:
+                self._conn_guard.release()
+
+        threading.Thread(target=_worker, name="conn-check", daemon=True).start()
+
+    def drain_connection_results(self) -> Optional[list]:
+        """Latest connection check results, or None when nothing new.
+
+        The GUI reads the pending results once; they are kept out of
+        the queue afterwards, so the status row updates only when a
+        fresh pass finished (started or re-run by the poll timer).
+        """
+        results = self._connection_results
+        self._connection_results = None
+        return results
+
+    def llm_checks_from_dict(self, data: dict) -> list:
+        """LLM-only check results from settings-window form values.
+
+        Works on the unsaved form (menu "Настройки", tab LLM): the
+        endpoint is probed regardless of the ``enabled`` checkbox so a
+        connection can be verified before saving.
+        """
+        from p_mail_client.net.healthcheck import _llm_check
+
+        return [_llm_check(data)]
+
+    def llm_healthcheck_from_dict(self, data: dict) -> str:
+        """LLM connection test from raw settings-window form values (plain text).
+
+        Kept for backwards compatibility: the settings window now uses
+        the structured :meth:`llm_checks_from_dict`.
+        """
+        base_url = str(data.get('base_url', "") or "").strip()
+        model = str(data.get('model', "") or "").strip()
+        if not base_url:
+            return "ошибка настроек: base_url не задан"
+        if not model:
+            return "ошибка настроек: model не задан"
+        try:
+            timeout = int(data.get("timeout_seconds", 30) or 30)
+        except (TypeError, ValueError):
+            timeout = 30
+        try:
+            client = LlmClient(
+                base_url,
+                model,
+                str(data.get('api_key', "") or ""),
+                timeout_seconds=max(1, timeout),
+                max_text_length=4000,
+            )
+        except LlmError as exc:
+            return f"ошибка настроек: {exc}"
+        note = "" if bool(data.get("enabled")) else (
+            " (примечание: галочка 'Включить LLM-анализ' сейчас снята - "
+            "не забудьте включить её перед сохранением)"
+        )
+        try:
+            return client.healthcheck() + note
+        except LlmError as exc:
+            return f"ошибка: {exc}"
+
+    def fetch_db_mailboxes(self, data: dict) -> list[dict]:
+        """Mailboxes of the server table ``mail_server_mailboxes``.
+
+        ``data`` is the raw mysql_log section from the settings form
+        (possibly unsaved); the rows become the pick list of the
+        "add mailbox from DB" control. Raises DbLogError with a
+        readable message when the DB is unreachable.
+        """
+        from p_mail_client.dblog import fetch_server_mailboxes
+
+        cfg = build_config({"mysql_log": dict(data)})
+        return fetch_server_mailboxes(cfg.mysql_log)
+
     # -- step 16: extension mechanism -------------------------------------
 
     def _on_extension_error(self, text: str) -> None:
         """Extension failure -> journal (step 15) + status bar notice."""
-        self.log_event("warning", "расширение", detail=text)
+        self.log_event('warning', 'расширение', detail=text)
         self._dblog_notices.append(text)
 
     def _load_extensions(self) -> None:
@@ -767,9 +1102,9 @@ class AppController:
         return names
 
     def extension_menu_entries(self) -> list[dict]:
-        """Menu «Расширения» items: (label, callback) dicts for the app."""
+        """Menu 'Расширения' items: (label, callback) dicts for the app."""
         return [
-            {"label": entry.label, "callback": entry.callback}
+            {"label": entry.label, 'callback': entry.callback}
             for entry in self._extensions.menu_entries()
         ]
 
@@ -827,7 +1162,7 @@ class AppController:
             return report
         total = len(messages)
         for index, row in enumerate(messages):
-            uid = str(row.get("uid", ""))
+            uid = str(row.get('uid', ""))
             if on_progress is not None:
                 try:
                     on_progress(index, total, uid)
@@ -837,11 +1172,11 @@ class AppController:
                 result = entry.handler(row)
                 category = str(
                     result.get("category") if isinstance(result, dict)
-                    else getattr(result, "category", "")
+                    else getattr(result, 'category', "")
                 )
                 severity = str(
                     result.get("severity") if isinstance(result, dict)
-                    else getattr(result, "severity", "")
+                    else getattr(result, 'severity', "")
                 )
             except Exception as exc:  # one message never stops the pass
                 report.failed += 1
@@ -871,14 +1206,14 @@ class AppController:
             pass
         # step 15: user action lands in the journal
         self.log_event(
-            "info", "прочитано" if read else "непрочитано", mailbox, uid
+            'info', 'прочитано' if read else 'непрочитано', mailbox, uid
         )
 
     def delete_message_on_server(self, mailbox: str, uid: str) -> str:
         """Delete one message on the POP3 server (DELE) and in the cache."""
         notice = self._delete_message_on_server(mailbox, uid)
         # step 15: user action lands in the journal
-        self.log_event("info", "удаление", mailbox, f"{uid}: {notice}")
+        self.log_event('info', 'удаление', mailbox, f"{uid}: {notice}")
         return notice
 
     def _delete_message_on_server(self, mailbox: str, uid: str) -> str:
@@ -922,18 +1257,18 @@ class AppController:
         target = _eml_path(path)
         rows = self._store.get_messages(mailbox)
         row = next(
-            (item for item in rows if str(item.get("uid", "")) == str(uid)), None
+            (item for item in rows if str(item.get('uid', "")) == str(uid)), None
         )
         if row is None:
             raise StorageError(f"message {uid!r} not found in cache of {mailbox!r}")
         msg = EmailMessage()
-        msg["From"] = str(row.get("from_", "") or "unknown@local")
-        msg["To"] = str(row.get("to_", "") or "unknown@local")
-        msg["Subject"] = str(row.get("subject", "") or "(без темы)")
+        msg['From'] = str(row.get('from_', "") or 'unknown@local')
+        msg['To'] = str(row.get('to_', "") or 'unknown@local')
+        msg['Subject'] = str(row.get('subject', "") or '(без темы)')
         date_ts = row.get("date_ts")
         if date_ts is not None:
             msg["Date"] = formatdate(float(date_ts), localtime=True)
-        msg.set_content(str(row.get("body", "") or ""))
+        msg.set_content(str(row.get('body', "") or ""))
         target.parent.mkdir(parents=True, exist_ok=True)
         with open(target, "wb") as fh:
             fh.write(msg.as_bytes())
@@ -968,11 +1303,11 @@ class AppController:
         accepted = bool(getattr(result, "accepted", True))
         # step 15: every outgoing message lands in the journal
         self.log_event(
-            "info" if accepted else "warning",
+            'info' if accepted else 'warning',
             "отправка письма",
             sender,
             f"кому: {recipient}; тема: {subject}"
-            + ("" if accepted else "; сервер не принял"),
+            + ("" if accepted else '; сервер не принял'),
         )
         if mb is not None:
             try:
@@ -997,7 +1332,7 @@ def _eml_path(path: object) -> Path:
     """Normalize the file_dialog result (str / dict) into an .eml Path."""
     raw = path
     if isinstance(raw, dict):
-        raw = raw.get("file_path") or raw.get("full_path") or raw.get("file_name") or ""
+        raw = raw.get('file_path') or raw.get('full_path') or raw.get('file_name') or ""
     text = str(raw or "").strip()
     if not text:
         raise StorageError("путь сохранения не выбран")
@@ -1041,7 +1376,7 @@ def create_app(
     controller = AppController(cfg, store, config_path=save_target)
     # step 15: the startup event lands in the MySQL journal
     controller.log_event(
-        "info", "запуск", detail=f"конфигурация: {save_target}"
+        'info', 'запуск', detail=f"конфигурация: {save_target}"
     )
     return MailClientApp(controller), controller
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 from email import policy
 from email.message import EmailMessage
 from pathlib import Path
+import time
 
 import dearpygui.dearpygui as dpg
 import pytest
@@ -564,5 +565,38 @@ def test_controller_mark_read_message(store):
 
         controller.mark_read_message("errors", "uid-1", False)
         assert store.get_messages("errors")[0]["is_read"] is False
+    finally:
+        controller.close()
+
+
+def test_controller_connection_checks_in_background(pop3_stub, smtp_stub, store):
+    """The background checker fills the status-bar queue (step 17).
+
+    The first pass runs in a daemon thread; the results are drained
+    once (None afterwards) and carry the short state labels used by
+    the main window ('SMTP OK', 'POP3 OK', 'LLM OFF').
+    """
+    cfg = stubbed_config(pop3_stub, smtp_stub)
+    controller = AppController(cfg, store)
+    try:
+        assert controller.drain_connection_results() is None
+        controller.start_connection_checks()
+        deadline = time.monotonic() + 5.0
+        results = None
+        while time.monotonic() < deadline:
+            results = controller.drain_connection_results()
+            if results is not None:
+                break
+            time.sleep(0.05)
+        assert results is not None
+        assert [r.name for r in results] == ["SMTP", "POP3", "LLM"]
+        assert results[0].ok is True and results[0].state_text == "OK"
+        assert results[1].ok is True and results[1].state_text == "OK"
+        # LLM is switched off in the stubbed config and the default
+        # endpoint is not reachable: the check reports OFF honestly
+        assert results[2].state_text == "OFF"
+        assert results[2].detail
+        # nothing new after the drain
+        assert controller.drain_connection_results() is None
     finally:
         controller.close()

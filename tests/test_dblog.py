@@ -210,14 +210,14 @@ def test_format_record_contains_level_event_mailbox_detail() -> None:
     assert "[error]" in text
     assert "выборка" in text
     assert "(errors)" in text
-    assert "— соединение отклонено" in text
+    assert "- соединение отклонено" in text
     assert re.search(r"\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2}", text)
 
 
 def test_format_record_without_mailbox_and_detail() -> None:
     text = format_record(LogRecord(ts=1.0, level="info", event="запуск"))
     assert "[info] запуск" in text
-    assert "(" not in text and "—" not in text
+    assert "(" not in text and "-" not in text
 
 
 # -- MemoryLogWriter (interface contract) ------------------------------------------
@@ -580,7 +580,7 @@ def test_controller_writes_auto_reply_events_with_template_and_recipient(
             assert len(replies) == 1
             assert replies[0].level == "info"
             assert replies[0].mailbox == "lazurit"
-            assert "«Подтверждение Лазурит»" in replies[0].detail
+            assert "'Подтверждение Лазурит'" in replies[0].detail
             assert "кому: lazurit@client" in replies[0].detail
             # the auto reply really went out over SMTP
             assert any("Re: Предупреждение Лазурит" in str(m.message["Subject"])
@@ -843,7 +843,7 @@ def test_app_menu_opens_journal_window_and_status_shows_dblog(
         assert len(dpg.get_item_children("log_dialog_window_table", 1)) == 1
 
         # a writer failure notice surfaces in the status bar
-        controller._queue_dblog_notice("журнал MySQL: запись не удалась — тест")
+        controller._queue_dblog_notice("журнал MySQL: запись не удалась - тест")
         app.poll_background_events()
         assert "запись не удалась" in dpg.get_value(MailClientApp.STATUS_TEXT_TAG)
         assert controller.drain_dblog_notices() == []

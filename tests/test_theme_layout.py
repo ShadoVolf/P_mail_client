@@ -58,6 +58,40 @@ def test_feed_layout_non_overlapping_and_inside(count: int):
             assert not rect.intersects(slots[j])
 
 
+@pytest.mark.parametrize("count", list(range(1, 13)))
+def test_slot_grid_shape_near_square(count: int):
+    cols, rows = layout.slot_grid_shape(count)
+    assert cols * rows >= count
+    assert abs(cols - rows) <= 1
+
+
+def test_slot_grid_shape_known_values():
+    assert layout.slot_grid_shape(1) == (1, 1)
+    assert layout.slot_grid_shape(2) == (2, 1)
+    assert layout.slot_grid_shape(4) == (2, 2)
+    assert layout.slot_grid_shape(6) == (3, 2)
+    assert layout.slot_grid_shape(12) == (4, 3)
+
+
+@pytest.mark.parametrize("count", list(range(1, 13)))
+def test_compute_slot_rects_auto_fit(count: int):
+    area = layout.Rect(0, 40, 900, 700)
+    rects = layout.compute_slot_rects(count, area)
+    assert len(rects) == count
+    for rect in rects:
+        assert rect.inside(area), rect
+    for i, rect in enumerate(rects):
+        for j in range(i + 1, len(rects)):
+            assert not rect.intersects(rects[j]), (i, j)
+
+
+def test_compute_slot_rects_resizes_with_screen():
+    small = layout.compute_slot_rects(4, layout.Rect(0, 30, 800, 500))
+    large = layout.compute_slot_rects(4, layout.Rect(0, 30, 1920, 1000))
+    assert large[0].width > small[0].width
+    assert large[0].height > small[0].height
+
+
 def test_feed_layout_invalid_count():
     area = layout.Rect(0, 0, 800, 600)
     with pytest.raises(ValueError):
@@ -149,15 +183,36 @@ def test_main_app_builds_and_toggles_mailboxes(dpg_context):
     app = MailClientApp(ctrl)
     ml = app.build_ui(width=1280, height=800)
 
-    assert dpg.does_item_exist(MailClientApp.LEFT_WIN_TAG)
-    assert dpg.does_item_exist(MailClientApp.FEEDS_WIN_TAG)
-    assert dpg.does_item_exist(MailClientApp.STATUS_WIN_TAG)
-    assert ml.left.width > 0
+    assert dpg.does_item_exist(MailClientApp.MAIN_PANEL_TAG)
+    assert dpg.does_item_exist(MailClientApp.LEFT_LIST_TAG)
+    assert dpg.does_item_exist(MailClientApp.STATUS_BOX_TAG)
     assert "127.0.0.1:8110" in dpg.get_value(MailClientApp.STATUS_TEXT_TAG)
     assert "писем: 15" in dpg.get_value(MailClientApp.STATUS_TEXT_TAG)
 
     app._on_toggle_feed("lazurit")
     assert ctrl.config.mailbox("lazurit").in_feeds is True
+
+
+def test_main_app_slot_count_switch(dpg_context):
+    cfg = build_config(
+        {
+            "mailboxes": [
+                {"login": "errors", "role": "errors", "title": "Ошибки", "in_feeds": True},
+            ],
+            "appearance": {"slots": 2},
+        }
+    )
+    ctrl = StubController(cfg)
+    app = MailClientApp(ctrl)
+    app.build_ui(width=1280, height=800)
+
+    # the appearance section drives the initial slot count
+    assert app._slot_count == 2
+    assert dpg.get_value(MailClientApp.SLOT_INPUT_TAG) == 2
+
+    app._set_slot_count(6)
+    assert app._slot_count == 6
+    assert dpg.get_value(MailClientApp.SLOT_INPUT_TAG) == 6
 
 
 def test_settings_window_edits_and_saves_all_sections(dpg_context):
@@ -195,6 +250,13 @@ def test_settings_window_edits_and_saves_all_sections(dpg_context):
     assert saved[0].mysql_log.password == "dbpw"
     assert saved[0].extensions.enabled == {"sample": True}
 
+    # appearance section: the slot count survives the form roundtrip
+    # (_handle_save closes the modal, so the window is rebuilt first)
+    win.show()
+    dpg.set_value(win._appearance_fields["slots"], 6)
+    win._handle_save()
+    assert saved[1].appearance.slots == 6
+
 
 def test_settings_form_roundtrip_and_validation():
     cfg = build_config(
@@ -202,6 +264,7 @@ def test_settings_form_roundtrip_and_validation():
             "mailboxes": [MailboxConfig("errors", "pw", "errors", "Ошибки", True).__dict__],
             "mysql_log": {"enabled": True, "host": "MES1", "port": 3306},
             "extensions": {"directory": "extensions", "enabled": {"notifier": False}},
+            "appearance": {"slots": 3},
         }
     )
     form = config_to_form_dict(cfg)
@@ -209,6 +272,11 @@ def test_settings_form_roundtrip_and_validation():
     assert rebuilt == cfg
 
     form["fetch"]["interval_seconds"] = 2
+    with pytest.raises(ConfigError):
+        form_dict_to_config(form)
+
+    form["fetch"]["interval_seconds"] = 30
+    form["appearance"]["slots"] = 13
     with pytest.raises(ConfigError):
         form_dict_to_config(form)
 
@@ -336,6 +404,8 @@ def test_dpg1_cyrillic_remap_helper(monkeypatch):
     assert ("remap", 0x00FF, 0x044F) in calls  # я
     assert ("remap", 0x00A8, 0x0401) in calls  # Ё
     assert ("remap", 0x00B8, 0x0451) in calls  # ё
+
+
 def test_dpg_needs_explicit_ranges_for_1x_and_20x(monkeypatch):
     monkeypatch.setattr(theme.importlib.metadata, "version", lambda _pkg: "1.11.1")
     assert theme._dpg_needs_explicit_ranges() is True
@@ -410,3 +480,59 @@ def test_modern_theme_font_hierarchy_and_cards(dpg_context):
     assert theme.STATUS_BAR_THEME in created
     assert dpg.does_item_exist(theme.CARD_THEME)
     assert dpg.does_item_exist(theme.STATUS_BAR_THEME)
+
+
+def test_main_app_connection_status_row(dpg_context):
+    """The status bar carries the colored SMTP/POP3/LLM row (step 17).
+
+    Before the first check finishes the row shows a placeholder; after
+    render_connection_status the labels follow the check results:
+    green OK/ON, muted for an available-but-disabled service, red OFF.
+    """
+    from p_mail_client.net.healthcheck import CheckResult
+    from p_mail_client.ui import theme as _theme
+
+    cfg = build_config(
+        {
+            "mailboxes": [
+                {"login": "errors", "role": "errors", "title": "Ошибки", "in_feeds": True},
+            ]
+        }
+    )
+    ctrl = StubController(cfg)
+    app = MailClientApp(ctrl)
+    app.build_ui(width=1280, height=800)
+
+    # placeholder until the background checker returns its first pass
+    children = dpg.get_item_children(MailClientApp.STATUS_CONN_TAG, 1)
+    assert children
+    assert "проверка соединений" in dpg.get_value(children[0])
+
+    app.render_connection_status(
+        [
+            CheckResult("SMTP", True, "EHLO ok"),
+            CheckResult("POP3", True, "вход errors, писем: 0"),
+            CheckResult("LLM", True, "доступен, но выключен в настройках", disabled=True),
+        ]
+    )
+    kids = dpg.get_item_children(MailClientApp.STATUS_CONN_TAG, 1)
+    assert [dpg.get_value(k) for k in kids] == ["SMTP OK", "POP3 OK", "LLM ON"]
+    # DearPyGui returns colors normalized to 0..1: compare via 0..255
+    def _as255(color):
+        return tuple(int(round(float(c) * 255)) for c in color)
+
+    colors = [_as255(dpg.get_item_configuration(k)["color"]) for k in kids]
+    assert colors[0] == _theme.OK
+    assert colors[1] == _theme.OK
+    assert colors[2] == _theme.MUTED
+
+    app.render_connection_status(
+        [
+            CheckResult("SMTP", False, "нет связи"),
+            CheckResult("POP3", False, "нет связи"),
+            CheckResult("LLM", False, "нет связи"),
+        ]
+    )
+    kids = dpg.get_item_children(MailClientApp.STATUS_CONN_TAG, 1)
+    assert [dpg.get_value(k) for k in kids] == ["SMTP OFF", "POP3 OFF", "LLM OFF"]
+    assert all(_as255(dpg.get_item_configuration(k)["color"]) == _theme.BAD for k in kids)

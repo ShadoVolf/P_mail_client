@@ -267,8 +267,11 @@ def test_grid_slots_1_and_2():
     assert one[0].is_summary is True
     assert [m.login for m in one[0].mailboxes] == [f"box{i}" for i in range(5)]
 
+    # any count 1..12 is allowed now (appearance settings); 13 is not
+    three = FeedGrid(boxes, slots=3).distribute()
+    assert len(three) == 3
     with pytest.raises(ValueError, match="slot count"):
-        FeedGrid(boxes, slots=3)
+        FeedGrid(boxes, slots=13)
 
 
 # -- board: counters after a new fetch, status text ------------------------
@@ -297,7 +300,7 @@ def test_board_counters_after_new_fetch(store: MessageStore):
 
     assert board.new_by_mailbox() == {"errors": 1}
     assert board.unread_by_mailbox() == {"errors": 3, "lazurit": 1}
-    assert board.status_text() == "новых писем: errors — 1"
+    assert board.status_text() == "новых писем: errors - 1"
 
     # the new row is marked and sorted to the top
     feed = next(f for f in board.feeds if not f.is_summary and f.mailboxes[0].login == "errors")

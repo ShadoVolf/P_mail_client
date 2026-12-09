@@ -11,7 +11,7 @@ endpoint itself -- the application controller of main.py implements
 the callbacks on top of llm/client.py and llm/classify.py.
 
 The thin :class:`LlmWindow` rendering class imports dearpygui lazily
-and is bound to the main window (menu «LLM») by step 12 integration
+and is bound to the main window (menu "LLM") by step 12 integration
 in ui/app.py.
 """
 
@@ -101,11 +101,11 @@ class LlmModel:
         """One row of the unknown list as a combo label (uid plus subject)."""
         uid = str(row.get("uid", ""))
         subject = str(row.get("subject", "") or "(без темы)")
-        return f"{uid} — {subject}"
+        return f"{uid} - {subject}"
 
     def reclassify_text(self, login: str, label: str, category: str) -> str:
         """Assign a manual category to one message chosen by its label."""
-        uid = label.split(" — ")[0].strip() if " — " in label else label.strip()
+        uid = label.split(" - ")[0].strip() if " - " in label else label.strip()
         if not uid:
             return "выберите письмо с категорией unknown"
         if category not in CATEGORY_CHOICES:
@@ -126,7 +126,7 @@ class LlmWindow:
         self,
         model: LlmModel,
         *,
-        rect: tuple[int, int, int, int] = (0, 0, 720, 560),
+        rect: Optional[tuple[int, int, int, int]] = None,
         on_status: Optional[Callable[[str], Any]] = None,
     ) -> None:
         self._model = model
@@ -141,6 +141,19 @@ class LlmWindow:
 
     # -- dialog ----------------------------------------------------------
 
+    def _resolved_rect(self):
+        from p_mail_client.ui import layout
+
+        if self._rect is not None:
+            return layout.clamp_rect(layout.Rect(*self._rect))
+        return layout.dialog_rect(
+            *layout.screen_size(),
+            width_ratio=0.58,
+            height_ratio=0.72,
+            min_w=540,
+            min_h=480,
+        )
+
     def show(self) -> None:
         """Open (or rebuild) the LLM dialog."""
         import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
@@ -149,7 +162,9 @@ class LlmWindow:
         if dpg.does_item_exist(self._tag):
             dpg.delete_item(self._tag)
         logins = self._model.login_options
-        x, y, w, h = self._rect
+        rect = self._resolved_rect()
+        x, y, w, h = rect.x, rect.y, rect.width, rect.height
+        combo_half_w = max(140, (w - 220) // 2)
         with dpg.window(
             tag=self._tag,
             label="LLM: подключение и анализ",
@@ -159,7 +174,7 @@ class LlmWindow:
             height=h,
         ):
             with dpg.child_window(height=-48, border=False):
-                # -- connection test (healthcheck)
+                # -- connection test (healthcheck): colored LLM ON/OFF status
                 theme.section("Подключение к LLM")
                 with dpg.group(horizontal=True):
                     hc_btn = dpg.add_button(
@@ -167,7 +182,7 @@ class LlmWindow:
                         callback=lambda: self._on_healthcheck(),
                     )
                     theme.bind(hc_btn, theme.USE_BUTTON_THEME)
-                    dpg.add_text("", tag=self._tag_of("health"), color=theme.TEXT)
+                    dpg.add_text("", tag=self._tag_of("health"), color=theme.TEXT, wrap=max(160, w - 240))
 
                 dpg.add_spacer(height=4)
 
@@ -180,14 +195,14 @@ class LlmWindow:
                             items=logins,
                             default_value=logins[0],
                             tag=self._tag_of("analyze_mailbox"),
-                            width=170,
+                            width=combo_half_w,
                         )
                         dpg.add_combo(
                             label="Режим",
                             items=[MODE_ONLY_NEW_LABEL, MODE_ALL_LABEL],
                             default_value=MODE_ONLY_NEW_LABEL,
                             tag=self._tag_of("analyze_mode"),
-                            width=210,
+                            width=combo_half_w + 20,
                         )
                     analyze_btn = dpg.add_button(
                         label="Проанализировать ящик",
@@ -197,35 +212,44 @@ class LlmWindow:
                     dpg.add_progress_bar(
                         tag=self._tag_of("progress"), default_value=0.0, width=-1
                     )
-                    dpg.add_text("", tag=self._tag_of("analyze_result"), wrap=w - 50)
+                    dpg.add_text("", tag=self._tag_of("analyze_result"), wrap=max(200, w - 56))
                 else:
-                    theme.hint("Нет настроенных ящиков.")
+                    theme.hint("Нет настроенных ящиков.", wrap=max(200, w - 56))
 
                 dpg.add_spacer(height=4)
 
                 # -- manual reclassification of unknown messages
                 theme.section("Реклассификация unknown")
                 if logins:
-                    dpg.add_combo(
-                        label="Ящик",
-                        items=logins,
-                        default_value=logins[0],
-                        tag=self._tag_of("unknown_mailbox"),
-                        width=180,
-                        callback=lambda _s, _a: self._refresh_unknown(),
+                    theme.field(
+                        "Ящик",
+                        lambda _row: dpg.add_combo(
+                            items=logins,
+                            default_value=logins[0],
+                            tag=self._tag_of("unknown_mailbox"),
+                            width=min(240, max(150, w - 160)),
+                            callback=lambda _s, _a: self._refresh_unknown(),
+                        ),
+                        label_width=100,
                     )
-                    dpg.add_combo(
-                        label="Письмо",
-                        items=[],
-                        tag=self._tag_of("unknown_message"),
-                        width=360,
+                    theme.field(
+                        "Письмо",
+                        lambda _row: dpg.add_combo(
+                            items=[],
+                            tag=self._tag_of("unknown_message"),
+                            width=-1,
+                        ),
+                        label_width=100,
                     )
-                    dpg.add_combo(
-                        label="Категория",
-                        items=list(CATEGORY_CHOICES),
-                        default_value="error",
-                        tag=self._tag_of("unknown_category"),
-                        width=160,
+                    theme.field(
+                        "Категория",
+                        lambda _row: dpg.add_combo(
+                            items=list(CATEGORY_CHOICES),
+                            default_value="error",
+                            tag=self._tag_of("unknown_category"),
+                            width=min(200, max(140, w - 160)),
+                        ),
+                        label_width=100,
                     )
                     with dpg.group(horizontal=True):
                         reclass_btn = dpg.add_button(
@@ -238,7 +262,7 @@ class LlmWindow:
                             callback=lambda: self._refresh_unknown(),
                         )
                         theme.bind(ref_btn, theme.NOT_USE_BUTTON_THEME)
-                    dpg.add_text("", tag=self._tag_of("unknown_result"), wrap=w - 50)
+                    dpg.add_text("", tag=self._tag_of("unknown_result"), wrap=max(200, w - 56))
             dpg.add_separator()
             close_btn = dpg.add_button(
                 label="Закрыть",
@@ -272,8 +296,22 @@ class LlmWindow:
 
         text = self._model.healthcheck_text()
         if dpg.does_item_exist(self._tag_of("health")):
+            color = self._status_color(text)
             dpg.set_value(self._tag_of("health"), text)
+            dpg.configure_item(self._tag_of("health"), color=color)
         self._notify(text)
+
+    @staticmethod
+    def _status_color(text: str):
+        """Color of the LLM ON/OFF status text (green / red / muted)."""
+        from p_mail_client.ui import theme
+
+        plain = str(text or "")
+        if plain.startswith("LLM ON"):
+            return theme.OK
+        if plain.startswith("LLM OFF"):
+            return theme.BAD
+        return theme.MUTED
 
     def _selected(self, suffix: str) -> str:
         import dearpygui.dearpygui as dpg  # lazy

@@ -157,7 +157,7 @@ class LogWindow:
         self,
         model: LogModel,
         *,
-        rect: tuple[int, int, int, int] = (0, 0, 760, 520),
+        rect: Optional[tuple[int, int, int, int]] = None,
         on_status: Optional[Callable[[str], Any]] = None,
         tag: str = LOG_WINDOW_TAG,
     ) -> None:
@@ -169,13 +169,27 @@ class LogWindow:
     def _tag_of(self, suffix: str) -> str:
         return f"{self._tag}_{suffix}"
 
+    def _resolved_rect(self):
+        from p_mail_client.ui import layout
+
+        if self._rect is not None:
+            return layout.clamp_rect(layout.Rect(*self._rect))
+        return layout.dialog_rect(
+            *layout.screen_size(),
+            width_ratio=0.68,
+            height_ratio=0.76,
+            min_w=600,
+            min_h=460,
+        )
+
     def show(self) -> None:
         """Open (or rebuild) the journal dialog with fresh data."""
         import dearpygui.dearpygui as dpg  # lazy: the model works without dpg
 
         if dpg.does_item_exist(self._tag):
             dpg.delete_item(self._tag)
-        x, y, w, h = self._rect
+        rect = self._resolved_rect()
+        x, y, w, h = rect.x, rect.y, rect.width, rect.height
         self._model.refresh()
         with dpg.window(
             tag=self._tag,
@@ -188,26 +202,28 @@ class LogWindow:
             from p_mail_client.ui import theme
 
             theme.section("Последние записи журнала MySQL")
-            self._build_filters(dpg)
-            theme.hint(self._model.heading_text(), tag=self._tag_of("heading"), wrap=w - 60)
+            self._build_filters(dpg, w)
+            theme.hint(self._model.heading_text(), tag=self._tag_of("heading"), wrap=max(200, w - 60))
             dpg.add_separator()
             with dpg.child_window(height=-48, border=False):
                 self._build_table(dpg)
             dpg.add_spacer(height=4)
-            close_btn = dpg.add_button(label="Закрыть", callback=lambda: self._close())
+            close_btn = dpg.add_button(label="Закрыть", width=110, callback=lambda: self._close())
             theme.bind(close_btn, theme.NOT_USE_BUTTON_THEME)
 
-    def _build_filters(self, dpg) -> None:
+    def _build_filters(self, dpg, width: int = 760) -> None:
         """Level/mailbox filter combos + the refresh button."""
         from p_mail_client.ui import theme
 
+        lvl_w = min(140, max(100, (width - 280) // 3))
+        mb_w = min(220, max(130, (width - 260) // 2))
         with dpg.group(horizontal=True):
             dpg.add_text("Уровень:", color=theme.MUTED)
             dpg.add_combo(
                 items=self._model.level_options,
                 default_value=self._model.level_label,
                 tag=self._tag_of("level"),
-                width=130,
+                width=lvl_w,
                 callback=lambda _s, _a: self._on_filters_changed(),
             )
             dpg.add_text("Ящик:", color=theme.MUTED)
@@ -215,7 +231,7 @@ class LogWindow:
                 items=self._model.mailbox_options,
                 default_value=self._model.mailbox_label,
                 tag=self._tag_of("mailbox"),
-                width=170,
+                width=mb_w,
                 callback=lambda _s, _a: self._on_filters_changed(),
             )
             refresh_btn = dpg.add_button(label="Обновить", callback=lambda: self.show())
@@ -249,7 +265,14 @@ class LogWindow:
             scrollY=True,
         ):
             for header in TABLE_HEADERS:
-                dpg.add_table_column(label=header)
+                if header == "Время":
+                    dpg.add_table_column(label=header, width_fixed=True, init_width_or_weight=142)
+                elif header == "Уровень":
+                    dpg.add_table_column(label=header, width_fixed=True, init_width_or_weight=72)
+                elif header in ("Событие", "Ящик"):
+                    dpg.add_table_column(label=header, init_width_or_weight=0.22)
+                else:
+                    dpg.add_table_column(label=header, init_width_or_weight=0.56)
             for row in self._model.rows():
                 with dpg.table_row():
                     for index, cell in enumerate(row):
