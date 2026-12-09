@@ -68,8 +68,7 @@ class SlotsWindow:
             on_close=self.close,
         ):
             theme.hint(
-                "Выберите, какие почтовые ящики отображаются в каждом слоте. "
-                "Можно назначить один ящик, несколько (сводная лента) или оставить слот пустым.",
+                "Назначьте ящики каждому слоту: один, несколько (сводная лента) или пусто.",
                 wrap=max(320, rect.width - 40),
             )
             with dpg.group(horizontal=True):
@@ -192,7 +191,7 @@ class SlotsWindow:
                     sum_id = dpg.add_text(f"— {summary_text}", color=summary_col)
                     self._summary_tags.append(sum_id)
                     all_btn = dpg.add_button(
-                        label="Все в лентах",
+                        label="Все",
                         small=True,
                         callback=lambda _s, _a, i=idx: self._fill_slot_all(i),
                     )

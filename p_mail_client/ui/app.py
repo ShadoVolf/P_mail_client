@@ -36,6 +36,9 @@ from p_mail_client.ui.stats_window import StatsModel, StatsWindow
 #: Window title and control panel caption of the client.
 APP_TITLE = "Mail Morion Client"
 
+#: Quick slot-count preset buttons of the sidebar (1..MAX_SLOT_COUNT).
+SLOT_PRESETS: tuple[int, ...] = (1, 2, 3, 4, 6, 8, 9, 12)
+
 
 class ClientController(Protocol):
     """Abstraction separating GUI from storage/network layers."""
@@ -110,6 +113,7 @@ class MailClientApp:
         self._log_window: LogWindow | None = None
         self._last_status_refresh = 0.0
         self._last_conn_check = 0.0
+        self._preset_btns: dict[int, int | str] = {}
 
     @property
     def controller(self) -> ClientController:
@@ -236,16 +240,16 @@ class MailClientApp:
             dpg.add_menu_item(label="Написать", callback=self._open_compose_new)
             with dpg.menu(label="Ящики"):
                 dpg.add_menu_item(
-                    label="Назначить ящики в слоты...",
+                    label="Назначить в слоты...",
                     callback=self._open_slot_manager,
                 )
                 dpg.add_separator()
                 dpg.add_menu_item(
-                    label="Добавить ящик (пустая строка)",
+                    label="Добавить ящик",
                     callback=self._on_add_mailbox_row,
                 )
                 dpg.add_menu_item(
-                    label="Авторегистрация спец. ящиков (БД)",
+                    label="Авторегистрация из БД",
                     callback=self._on_autoregister_mailboxes,
                 )
                 dpg.add_separator()
@@ -343,7 +347,9 @@ class MailClientApp:
                             theme.bind(assign_btn, theme.NOT_USE_BUTTON_THEME)
 
                 dpg.add_spacer(height=2)
-                # Row 2: Slot count + quick presets (1, 2, 4, 6)
+                # Row 2: slot count input; quick presets live in their own
+                # stretch table so every digit button stays visible and
+                # clickable at any sidebar width (never clipped).
                 with dpg.group(horizontal=True):
                     dpg.add_text("Слотов:", color=theme.MUTED)
                     dpg.add_input_int(
@@ -353,21 +359,32 @@ class MailClientApp:
                         max_value=layout.MAX_SLOT_COUNT,
                         min_clamped=True,
                         max_clamped=True,
-                        width=70,
+                        width=-1,
                         callback=self._on_slot_input_changed,
                     )
-                    for preset in (1, 2, 4, 6):
-                        p_btn = dpg.add_button(
-                            label=str(preset),
-                            width=24,
-                            callback=lambda _s, _a, c=preset: self._set_slot_count(c),
-                        )
-                        theme.bind(
-                            p_btn,
-                            theme.ACCENT_BUTTON_THEME
-                            if preset == self._slot_count
-                            else theme.SUBTLE_BUTTON_THEME,
-                        )
+                self._preset_btns: dict[int, int | str] = {}
+                with dpg.table(
+                    header_row=False,
+                    borders_innerH=False,
+                    borders_innerV=False,
+                    borders_outerH=False,
+                    borders_outerV=False,
+                    policy=dpg.mvTable_SizingStretchSame,
+                ):
+                    for _ in range(4):
+                        dpg.add_table_column()
+                    for row_preset in (SLOT_PRESETS[0:4], SLOT_PRESETS[4:]):
+                        with dpg.table_row():
+                            for preset in row_preset:
+                                with dpg.table_cell():
+                                    btn = dpg.add_button(
+                                        label=str(preset),
+                                        width=-1,
+                                        tag=f"{self.MAIN_PANEL_TAG}_preset_{preset}",
+                                        callback=lambda _s, _a, c=preset: self._set_slot_count(c),
+                                    )
+                                    self._preset_btns[preset] = btn
+                self._update_preset_theme()
                 dpg.add_text(
                     self._slot_mode_text(),
                     tag=self.SLOT_MODE_TAG,
@@ -381,7 +398,6 @@ class MailClientApp:
                 border=False,
                 no_scrollbar=False,
             ):
-                theme.hint("Ящики, непрочитанные и назначение в слоты")
                 dpg.add_spacer(height=2)
                 dpg.add_group(tag=self.LEFT_LIST_TAG)
 
@@ -409,8 +425,8 @@ class MailClientApp:
         appearance = getattr(self._controller.config, "appearance", None)
         custom = list(getattr(appearance, "slot_assignments", []) or [])
         if custom:
-            return "Назначение: вручную (по слотам)"
-        return "Назначение: авто (по кнопке «В лентах»)"
+            return "Назначение: вручную"
+        return "Назначение: авто"
 
     def _refresh_slot_mode_label(self) -> None:
         if dpg.does_item_exist(self.SLOT_MODE_TAG):
@@ -621,6 +637,7 @@ class MailClientApp:
         self._slot_count = new_slots
         if dpg.does_item_exist(self.SLOT_INPUT_TAG):
             dpg.set_value(self.SLOT_INPUT_TAG, new_slots)
+        self._update_preset_theme()
         self.refresh_mailbox_list()
         self._rebuild_feeds()
         w, h = layout.screen_size()
@@ -733,6 +750,18 @@ class MailClientApp:
         sender = mailboxes[0].login if mailboxes else ""
         self._open_reply(ComposeDraft(sender=sender))
 
+    def _open_compose_to(self, recipient: str) -> None:
+        """Open a compose dialog addressed to ``recipient`` (Адресат).
+
+        The sender is the first configured mailbox; the recipient field
+        is prefilled and can still be changed in the dialog.
+        """
+        mailboxes = list(self._controller.config.mailboxes)
+        sender = mailboxes[0].login if mailboxes else ""
+        self._open_reply(
+            ComposeDraft(sender=sender, recipient=str(recipient or ""))
+        )
+
     def _open_reply(self, draft: Any) -> None:
         """Open the compose dialog (step 8) prefilled with a reply draft."""
         rect = layout.dialog_rect(
@@ -743,9 +772,11 @@ class MailClientApp:
             min_h=420,
         )
         model = ComposeModel(ComposeActions(send=self._send_reply))
+        recipients = [mb.login for mb in self._controller.config.mailboxes if mb.login]
         self._compose_window = ComposeWindow(
             model,
             senders=[mb.login for mb in self._controller.config.mailboxes],
+            recipients=recipients,
             rect=(rect.x, rect.y, rect.width, rect.height),
         )
         self._compose_window.show(draft)
@@ -902,7 +933,7 @@ class MailClientApp:
 
             with dpg.child_window(
                 parent=self.LEFT_LIST_TAG,
-                height=104,
+                height=164,
                 border=True,
                 no_scrollbar=True,
             ) as card:
@@ -916,14 +947,23 @@ class MailClientApp:
                     theme.bind_font(login_id, theme.SMALL_FONT_TAG)
                     role_id = dpg.add_text(f"[{theme.role_label(mb.role)}]", color=role_col)
                     theme.bind_font(role_id, theme.SMALL_FONT_TAG)
-                    slot_id = dpg.add_text(f"• {slot_badge}", color=slot_col)
-                    theme.bind_font(slot_id, theme.SMALL_FONT_TAG)
+                # slot numbers on their own line: the badge is never
+                # clipped by the login/role row on narrow panels
+                slot_text_id = dpg.add_text(slot_badge, color=slot_col)
+                theme.bind_font(slot_text_id, theme.SMALL_FONT_TAG)
                 with dpg.group(horizontal=True):
                     unread_color = theme.WARN if unread > 0 else theme.MUTED
                     unread_text = (
                         f"Непрочитано: {unread}" if unread > 0 else "Все прочитаны"
                     )
                     dpg.add_text(unread_text, color=unread_color)
+                    write_btn = dpg.add_button(
+                        label="Письмо",
+                        small=True,
+                        width=72,
+                        callback=lambda _s, _a, login=mb.login: self._open_compose_to(login),
+                    )
+                    theme.bind(write_btn, theme.SUBTLE_BUTTON_THEME)
                 with dpg.group(horizontal=True):
                     btn_label = "В лентах" if mb.in_feeds else "Скрыт"
                     btn_id = dpg.add_button(
@@ -1043,6 +1083,18 @@ class MailClientApp:
             return
         self._set_slot_count(count)
 
+    def _update_preset_theme(self) -> None:
+        """Highlight the preset button matching the active slot count."""
+        for preset, btn in self._preset_btns.items():
+            if not dpg.does_item_exist(btn):
+                continue
+            theme.bind(
+                btn,
+                theme.ACCENT_BUTTON_THEME
+                if preset == self._slot_count
+                else theme.SUBTLE_BUTTON_THEME,
+            )
+
     def _set_slot_count(self, count: int) -> None:
         count = int(min(layout.MAX_SLOT_COUNT, max(1, int(count))))
         if count == self._slot_count:
@@ -1050,13 +1102,22 @@ class MailClientApp:
         self._slot_count = count
         if dpg.does_item_exist(self.SLOT_INPUT_TAG):
             dpg.set_value(self.SLOT_INPUT_TAG, count)
+        self._update_preset_theme()
+        notice: str | None = None
         saver = getattr(self._controller, "set_slot_count", None)
         if callable(saver):
-            saver(count)
+            try:
+                saver(count)
+            except Exception as exc:
+                # a failed config write must not abort the UI update:
+                # the feeds are rebuilt anyway, the reason lands in the status bar
+                notice = f"слоты: {count} (конфиг не сохранен: {exc})"
         self._rebuild_feeds()
         self.refresh_mailbox_list()
         w, h = layout.screen_size()
         self.apply_layout(w, h)
+        if notice:
+            self.refresh_status_bar(notice=notice)
 
     def _on_toggle_feed(self, login: str) -> None:
         self._controller.toggle_mailbox_in_feeds(login)
@@ -1088,6 +1149,7 @@ class MailClientApp:
             self._slot_count = int(min(layout.MAX_SLOT_COUNT, max(1, new_slots)))
             if dpg.does_item_exist(self.SLOT_INPUT_TAG):
                 dpg.set_value(self.SLOT_INPUT_TAG, self._slot_count)
+        self._update_preset_theme()
         self._rebuild_menu_bar()
         self._rebuild_feeds()
         w, h = layout.screen_size()

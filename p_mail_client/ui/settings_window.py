@@ -186,8 +186,15 @@ class SettingsWindow:
         if dpg.does_item_exist(self._tag):
             dpg.delete_item(self._tag)
 
+        # near full-screen: the mailboxes form must use the whole screen
         rect = layout.dialog_rect(
-            *layout.screen_size(), width_ratio=0.76, height_ratio=0.84, min_w=680, min_h=500
+            *layout.screen_size(),
+            width_ratio=0.94,
+            height_ratio=0.94,
+            min_w=760,
+            min_h=560,
+            max_w=2560,
+            max_h=1440,
         )
         with dpg.window(
             label="Настройки Mail Morion Client",
@@ -272,12 +279,6 @@ class SettingsWindow:
                     default_value=s.timeout_seconds, min_value=1, min_clamped=True, width=150, parent=p
                 ),
             )
-            theme.hint(
-                "Проверка выполняется по текущим значениям формы (до сохранения): "
-                "SMTP и POP3 - TCP + протокольный рукопожатие, LLM - GET /models "
-                "по данным вкладки LLM. Результат - цветные статусы "
-                "SMTP OK/OFF, POP3 OK/OFF, LLM ON/OFF."
-            )
             with dpg.group(horizontal=True):
                 test_btn = dpg.add_button(
                     label="Проверить соединение",
@@ -289,10 +290,6 @@ class SettingsWindow:
     def _build_mailboxes_tab(self) -> None:
         with dpg.tab(label="Ящики и роли"):
             theme.section("Почтовые ящики и функциональные роли")
-            theme.hint(
-                "Один ящик - одна строка таблицы. Логин: [a-z0-9._-]+. "
-                "Пустой пароль - открытый ящик."
-            )
             with dpg.group(horizontal=True):
                 add_btn = dpg.add_button(
                     label="+ Добавить ящик",
@@ -311,12 +308,7 @@ class SettingsWindow:
                     )
                     theme.bind(auto_btn, theme.ACCENT_BUTTON_THEME)
             if self._on_fetch_db_mailboxes is not None:
-                theme.hint(
-                    "'Загрузить из БД' читает таблицу "
-                    f"{SERVER_MAILBOXES_TABLE} сервера почты (по параметрам "
-                    "вкладки 'Журнал MySQL') и позволяет выбрать ящики "
-                    "для добавления в таблицу."
-                )
+                theme.hint(f"Список берется из таблицы {SERVER_MAILBOXES_TABLE}.")
                 with dpg.group(horizontal=True):
                     dpg.add_combo(
                         label="Из БД",
@@ -386,7 +378,7 @@ class SettingsWindow:
             borders_outerH=True,
             resizable=True,
             scrollY=True,
-            height=320,
+            height=-1,  # fill the dialog: the mailboxes form uses the screen size
             policy=dpg.mvTable_SizingStretchProp,
         ):
             dpg.add_table_column(label="Логин", width_fixed=True, init_width_or_weight=168)
@@ -625,7 +617,6 @@ class SettingsWindow:
         f = self._config.fetch
         with dpg.tab(label="Выборка"):
             theme.section("Расписание выборки почты")
-            theme.hint("Изменение интервала применяется сразу без перезапуска приложения.")
             self._fetch_fields["interval_seconds"] = theme.field(
                 "Интервал выборки (с, >= 5)",
                 lambda p: dpg.add_input_int(
@@ -641,7 +632,6 @@ class SettingsWindow:
         c = self._config.cleanup
         with dpg.tab(label="Очистка"):
             theme.section("Автоматическая и ручная очистка ящиков")
-            theme.hint("Изменение параметров очистки применяется без перезапуска.")
             self._cleanup_fields["auto"] = dpg.add_checkbox(
                 label="Включить автоматическую очистку",
                 default_value=c.auto,
@@ -711,11 +701,6 @@ class SettingsWindow:
                     parent=p,
                 ),
             )
-            theme.hint(
-                "Проверка выполняется по текущим значениям формы (до сохранения): "
-                "GET /models у указанного Base URL. Результат - цветной статус "
-                "LLM ON/OFF."
-            )
             with dpg.group(horizontal=True):
                 test_btn = dpg.add_button(
                     label="Проверить соединение",
@@ -727,10 +712,6 @@ class SettingsWindow:
     def _build_appearance_tab(self) -> None:
         with dpg.tab(label="Вид и слоты", tag=self._appearance_tab_tag):
             theme.section("Внешний вид и назначение слотов")
-            theme.hint(
-                "Количество слотов с лентами писем (1..12). Слоты выстраиваются "
-                "в неперекрывающуюся сетку и автоматически подгоняются под размер окна."
-            )
             with dpg.group(horizontal=True):
                 self._appearance_fields["slots"] = theme.field(
                     "Количество слотов (1..12)",
@@ -762,10 +743,6 @@ class SettingsWindow:
             )
             dpg.add_separator()
             theme.section("Назначение ящиков по слотам")
-            theme.hint(
-                "Для сложного выбора нескольких ящиков в один слот также доступна кнопка "
-                "«Слоты...» в боковой панели или выпадающий список прямо в шапке каждого слота."
-            )
             with dpg.child_window(
                 tag=self._slot_assign_container,
                 height=-4,
@@ -1033,7 +1010,7 @@ class SettingsWindow:
         m = self._config.mysql_log
         with dpg.tab(label="Журнал MySQL"):
             theme.section("Журнал работы программы в MySQL")
-            theme.hint("Пароль хранится только в локальном config.json (в .gitignore).")
+            theme.hint("Пароль хранится только в локальном config.json.")
             self._mysql_fields["enabled"] = dpg.add_checkbox(
                 label="Включить запись журнала в MySQL",
                 default_value=m.enabled,
@@ -1083,10 +1060,7 @@ class SettingsWindow:
         ext = self._config.extensions
         with dpg.tab(label="Расширения"):
             theme.section("Подключаемые расширения")
-            theme.hint(
-                "Имя - файл модуля в каталоге расширений. Снятие галочки "
-                "отключает расширение после сохранения настроек."
-            )
+            theme.hint("Имя - имя модуля в каталоге расширений.")
             self._ext_dir_field = theme.field(
                 "Каталог расширений",
                 lambda p: dpg.add_input_text(default_value=ext.directory, width=280, parent=p),

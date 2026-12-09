@@ -121,15 +121,20 @@ class ComposeModel:
 class ComposeWindow:
     """Modal dialog for writing a message or a reply (thin GUI layer)."""
 
+    #: Caption of the addressee picker placed next to the "Кому" field.
+    RECIPIENT_PICKER_LABEL = "адресат..."
+
     def __init__(
         self,
         model: ComposeModel,
         *,
         senders: Sequence[str],
+        recipients: Optional[Sequence[str]] = None,
         rect: tuple[int, int, int, int] = (0, 0, 620, 420),
     ) -> None:
         self._model = model
         self._senders = list(senders)
+        self._recipients = [str(r) for r in (recipients or []) if str(r).strip()]
         self._rect = rect
         self._tag = "compose_window"
 
@@ -143,6 +148,7 @@ class ComposeWindow:
             dpg.delete_item(self._tag)
         clamped = layout.clamp_rect(layout.Rect(*self._rect))
         x, y, w, h = clamped.x, clamped.y, clamped.width, clamped.height
+        to_tag = f"{self._tag}_to"
         with dpg.window(
             tag=self._tag,
             label="Новое письмо",
@@ -167,12 +173,7 @@ class ComposeWindow:
             )
             theme.field(
                 "Кому",
-                lambda p: dpg.add_input_text(
-                    default_value=draft.recipient,
-                    width=-1,
-                    tag=f"{self._tag}_to",
-                    parent=p,
-                ),
+                lambda p: self._build_recipient_row(dpg, p, to_tag),
                 label_width=84,
             )
             theme.field(
@@ -207,6 +208,33 @@ class ComposeWindow:
                     callback=lambda: dpg.configure_item(self._tag, show=False),
                 )
                 theme.bind(cancel_btn, theme.NOT_USE_BUTTON_THEME)
+
+    def _build_recipient_row(self, dpg, parent: int | str, to_tag: str) -> None:
+        """'Кому' input plus the addressee picker of configured mailboxes."""
+        from p_mail_client.ui import theme
+
+        with dpg.group(horizontal=True, parent=parent):
+            if self._recipients:
+                # negative width = fill the row minus the picker width,
+                # so both widgets stay inside the dialog at any size
+                dpg.add_input_text(
+                    default_value=self._draft.recipient,
+                    width=-168,
+                    tag=to_tag,
+                )
+                picker = dpg.add_combo(
+                    items=self._recipients,
+                    default_value=self.RECIPIENT_PICKER_LABEL,
+                    width=160,
+                    callback=lambda _s, value: dpg.set_value(to_tag, str(value)),
+                )
+                theme.bind(picker, theme.NOT_USE_BUTTON_THEME)
+            else:
+                dpg.add_input_text(
+                    default_value=self._draft.recipient,
+                    width=-1,
+                    tag=to_tag,
+                )
 
     def _on_send(self) -> None:
         import dearpygui.dearpygui as dpg  # lazy
