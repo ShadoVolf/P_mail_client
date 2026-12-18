@@ -97,7 +97,7 @@ class AutoReplyReport:
     def status_text(self) -> str:
         """One-line status bar text of the pass."""
         if self.error:
-            return f"автоответы {self.mailbox}: ошибка — {self.error}"
+            return f"автоответы {self.mailbox}: ошибка - {self.error}"
         text = (
             f"автоответы {self.mailbox}: "
             f"отправлено {self.sent}, пропущено {self.skipped}"

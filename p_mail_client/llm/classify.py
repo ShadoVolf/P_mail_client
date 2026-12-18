@@ -38,7 +38,7 @@ SYSTEM_PROMPT = (
     "Ты — классификатор писем сервера P_Mail. Прочитай письмо и ответь "
     "строго одним JSON-объектом без пояснений и без блока кода, вида: "
     '{"category": "error|warning|report|junk|unknown", "severity": 1-5, '
-    '"signature": "короткий код события (до 60 знаков)", '
+    '"signature": "короткий код события (до 60 знаков", '
     '"summary": "краткое содержание одним предложением"}\n'
     "Категории: error — сбой оборудования или приложения; warning — "
     "предупреждение о приближении к пределу; report — отчёт или статистика; "
@@ -189,7 +189,7 @@ class ClassifyReport:
     def status_text(self) -> str:
         """One-line status bar text of the pass."""
         if self.error:
-            return f"LLM-анализ {self.mailbox}: ошибка — {self.error}"
+            return f"LLM-анализ {self.mailbox}: ошибка - {self.error}"
         text = f"LLM-анализ {self.mailbox}: проанализировано {self.analyzed}, ошибок {self.failed}"
         if self.errors:
             text += " (" + "; ".join(self.errors[:3]) + ")"
