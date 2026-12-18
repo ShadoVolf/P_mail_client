@@ -613,7 +613,7 @@ class FeedsView:
         "read": "Прочитано",
     }
     ASSIGN_AUTO_LABEL = "Авто (по порядку)"
-    ASSIGN_EMPTY_LABEL = "(пусто — очистить слот)"
+    ASSIGN_EMPTY_LABEL = "(пусто - очистить слот)"
     ASSIGN_SUMMARY_LABEL = "Сводная (все в лентах)"
     ASSIGN_MULTI_LABEL = "Несколько ящиков..."
 
@@ -749,7 +749,7 @@ class FeedsView:
         base = feed.title or "(пусто)"
         prefix = f"Слот {index + 1}: {base}"
         if feed.unread_count:
-            return f"{prefix}  •  непрочитано: {feed.unread_count}"
+            return f"{prefix}  |  непрочитано: {feed.unread_count}"
         return prefix
 
     def _update_heading(self, dpg, index: int, feed: FeedModel) -> None:
@@ -1119,7 +1119,7 @@ class FeedsView:
             height=165,
         ):
             dpg.add_text(
-                f"Удалить письмо «{row.subject}» ({row.mailbox}) на сервере?",
+                f"Удалить письмо '{row.subject}' ({row.mailbox}) на сервере?",
                 wrap=415,
             )
             dpg.add_spacer(height=4)
