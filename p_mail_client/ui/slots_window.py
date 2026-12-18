@@ -163,7 +163,7 @@ class SlotsWindow:
 
         if not self._mailboxes:
             theme.hint(
-                "Нет настроенных ящиков. Добавьте ящики в «Настройки -> Ящики и роли».",
+                "Нет настроенных ящиков. Добавьте ящики в 'Настройки -> Ящики и роли'.",
                 parent=self._list_tag,
                 wrap=max(260, win_width - 60),
             )
@@ -188,7 +188,7 @@ class SlotsWindow:
                 with dpg.group(horizontal=True):
                     hdr = dpg.add_text(f"Слот {idx + 1}", color=theme.TEXT)
                     theme.bind_font(hdr, theme.HEADER_FONT_TAG)
-                    sum_id = dpg.add_text(f"— {summary_text}", color=summary_col)
+                    sum_id = dpg.add_text(f"- {summary_text}", color=summary_col)
                     self._summary_tags.append(sum_id)
                     all_btn = dpg.add_button(
                         label="Все",
@@ -249,7 +249,7 @@ class SlotsWindow:
             text, col = self._slot_summary_text(self._assignments[slot_index])
             tag = self._summary_tags[slot_index]
             if dpg.does_item_exist(tag):
-                dpg.set_value(tag, f"— {text}")
+                dpg.set_value(tag, f"- {text}")
                 dpg.configure_item(tag, color=col)
 
     def _on_count_changed(self, _sender: Any, value: Any) -> None:

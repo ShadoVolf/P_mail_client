@@ -97,7 +97,7 @@ class CleanupModel:
                 f"просмотрено {report.scanned}, удалено {report.deleted}, "
                 f"оставлено {report.kept}, без даты {report.no_date}"
                 + (" (предпросмотр)" if report.dry_run else "")
-                + (f" — ошибка: {report.error}" if report.error else "")
+                + (f" - ошибка: {report.error}" if report.error else "")
             )
         if not lines:
             lines.append("Ящики не выбраны.")
@@ -142,7 +142,7 @@ class CleanupWindow:
             pos=rect.as_pos(),
         ):
             theme.hint(
-                "«Предпросмотр» показывает результат без удаления.",
+                "'Предпросмотр' показывает результат без удаления.",
                 wrap=max(220, width - 56),
             )
             dpg.add_separator()
