@@ -2,7 +2,7 @@
 
 Each test pins one fix found during the full project review:
 
-- auto replies must be gated by ``llm.auto_reply`` (the builtin «Дозор»
+- auto replies must be gated by ``llm.auto_reply`` (the builtin 'Дозор'
   notifier collects the fresh letters regardless, so the flag -- not
   the collection -- decides whether replies are sent);
 - changed ``mysql_log`` settings rebuild the journal writer without a
@@ -162,7 +162,7 @@ def test_auto_replies_disabled_send_nothing(store: MessageStore, tmp_path: Path)
             config, store, config_path=tmp_path / "config.json"
         )
         try:
-            # the builtin «Дозор» notifier keeps the fresh letters collected
+            # the builtin 'Дозор' notifier keeps the fresh letters collected
             assert controller._extensions.has_notifiers()
             assert controller.refresh_now() == "новых: 2"
 
