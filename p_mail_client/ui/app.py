@@ -912,7 +912,7 @@ class MailClientApp:
 
         if not cfg.mailboxes:
             theme.hint(
-                "Нет настроенных ящиков. Добавьте их в «Настройки» или в меню «Ящики».",
+                "Нет настроенных ящиков. Добавьте их в 'Настройки' или в меню 'Ящики'.",
                 parent=self.LEFT_LIST_TAG,
                 wrap=220,
             )
@@ -939,7 +939,7 @@ class MailClientApp:
             ) as card:
                 theme.bind(card, theme.CARD_THEME)
                 with dpg.group(horizontal=True):
-                    dpg.add_text("●", color=role_col)
+                    dpg.add_text("*", color=role_col)
                     title_id = dpg.add_text(mb.title or mb.login, color=theme.TEXT)
                     theme.bind_font(title_id, theme.HEADER_FONT_TAG)
                 with dpg.group(horizontal=True):
