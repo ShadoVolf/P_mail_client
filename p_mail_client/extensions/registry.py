@@ -8,7 +8,7 @@ functions on the registry:
 ======================  ====================================================
 entry point              what the core does with it
 ======================  ====================================================
-``register_menu_item``   the item appears in the menu «Расширения» and
+``register_menu_item``   the item appears in the menu 'Расширения' and
                         opens the extension window when clicked
 ``register_feed``        the extension feed appears as an extra feed of
                         the feeds area (the provider returns cache-like
@@ -20,8 +20,8 @@ entry point              what the core does with it
                         (status bar + journal)
 ``register_stats_export``  an extra export format of the statistics
                         window (handler(path, mailbox, days))
-``register_classifier``  an alternative classifier used by «Проанализи-
-                        ровать ящик» when the LLM is disabled
+``register_classifier``  an alternative classifier used by 'Проанализи-
+                        ровать ящик' when the LLM is disabled
                         (handler(message) -> Classification-like)
 ======================  ====================================================
 
@@ -219,7 +219,7 @@ class ExtensionRegistry:
             self._names.append(self._current)
 
     def register_menu_item(self, label: str, callback: Callable[[], Any]) -> None:
-        """Menu «Расширения» item opening the extension window."""
+        """Menu 'Расширения' item opening the extension window."""
         if not callable(callback):
             raise ExtensionError("register_menu_item: callback must be callable")
         self._register_name()
