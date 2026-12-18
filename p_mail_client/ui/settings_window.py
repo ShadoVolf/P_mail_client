@@ -735,7 +735,7 @@ class SettingsWindow:
             mode_text = (
                 "Режим: вручную (назначение по слотам)"
                 if self._slot_assignments
-                else "Режим: авто (по флагу «В лентах»)"
+                else "Режим: авто (по флагу 'В лентах')"
             )
             dpg.add_text(
                 mode_text,
@@ -856,7 +856,7 @@ class SettingsWindow:
     def _on_appearance_auto_reset(self) -> None:
         self._slot_assignments = []
         if dpg.does_item_exist(self._slot_mode_label_tag):
-            dpg.set_value(self._slot_mode_label_tag, "Режим: авто (по флагу «В лентах»)")
+            dpg.set_value(self._slot_mode_label_tag, "Режим: авто (по флагу 'В лентах')")
             dpg.configure_item(self._slot_mode_label_tag, color=theme.OK)
         self._render_slot_assignments()
 
