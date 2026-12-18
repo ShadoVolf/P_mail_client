@@ -117,7 +117,7 @@ class StatsModel:
         """One-line totals for the window heading."""
         summary = self.last
         if summary is None:
-            return "—"
+            return "-"
         return (
             f"писем: {summary.total_count}, байт: {_bytes_text(summary.total_bytes)}, "
             f"непрочитанных: {summary.unread}, "
@@ -145,7 +145,7 @@ class StatsModel:
         if summary is None:
             return []
         return [
-            [str(cat["category"] or "—"), str(cat["count"]),
+            [str(cat["category"] or "-"), str(cat["count"]),
              f"{cat['share'] * 100:.1f}%".replace(".", ",")]
             for cat in summary.categories
         ]
