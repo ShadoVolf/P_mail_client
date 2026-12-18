@@ -1,4 +1,4 @@
-"""Built-in sample extension «Дозор» (plan.md, step 16; idea 10.17).
+"""Built-in sample extension 'Дозор' (plan.md, step 16; idea 10.17).
 
 The built-in extension demonstrates every part of the extension
 mechanism on one small feature: watching for incoming mail from a
@@ -61,7 +61,7 @@ def check_message(mailbox: str, message: Any) -> Optional[str]:
         ):
             text = (
                 f"Дозор: письмо от {from_ or 'неизвестного'} "
-                f"— «{subject or '(без темы)'}» (ящик {mailbox})"
+                f"- '{subject or '(без темы)'}' (ящик {mailbox})"
             )
             ALERTS.append(text)
             return text
@@ -129,7 +129,7 @@ WINDOW_TAG = "dozor_window"
 
 
 def open_window() -> None:
-    """Open the «Дозор» window: rules, alerts, add/remove, save."""
+    """Open the 'Дозор' window: rules, alerts, add/remove, save."""
     import dearpygui.dearpygui as dpg  # lazy: the module works without dpg
 
     from p_mail_client.ui import layout, theme
@@ -153,7 +153,7 @@ def open_window() -> None:
     ):
         theme.section("Правила наблюдения")
         theme.hint(
-            "Пустое поле — подходит всё. Совпадение без учёта регистра "
+            "Пустое поле - подходит всё. Совпадение без учёта регистра "
             "(часть адреса отправителя / темы письма).",
             wrap=max(220, rect.width - 56),
         )
@@ -260,7 +260,7 @@ def _on_save_rules() -> None:
 
 
 def register(registry: Any) -> None:
-    """Register the entry points of «Дозор» on the app registry."""
+    """Register the entry points of 'Дозор' on the app registry."""
     global RULES, RULES_PATH
 
     directory = str(registry.context.get("extensions_directory", "extensions") or ".")

@@ -54,7 +54,7 @@ class CleanupReport:
     def status_text(self) -> str:
         """One-line status bar text of the pass."""
         if self.error:
-            return f"очистка {self.mailbox}: ошибка — {self.error}"
+            return f"очистка {self.mailbox}: ошибка - {self.error}"
         prefix = "предпросмотр: " if self.dry_run else ""
         return (
             f"{prefix}очистка {self.mailbox}: удалено {self.deleted}, "
