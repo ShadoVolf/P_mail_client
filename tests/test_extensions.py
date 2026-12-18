@@ -4,7 +4,7 @@ The registry is exercised without any filesystem (registration, entry
 points, enable/disable, isolated dispatch); the loader loads real
 modules from a temporary extensions directory (a good extension, a
 module with a broken register(), a syntax-broken module) and isolates
-their failures. The built-in sample «Дозор» registers and fires on a
+their failures. The built-in sample 'Дозор' registers and fires on a
 test event. The controller part binds the mechanism into the app:
 menu entries, notifications after a fetch, post-fetch handlers,
 extension feeds in the feeds area, an alternative classifier (LLM
@@ -290,7 +290,7 @@ def test_discover_directory_extensions(ext_dir: Path) -> None:
     assert discover_directory_extensions(ext_dir / "нет") == []
 
 
-# -- built-in sample «Дозор» --------------------------------------------------------
+# -- built-in sample 'Дозор' --------------------------------------------------------
 
 
 @pytest.fixture()
@@ -329,7 +329,7 @@ def test_builtin_dozor_registers_and_fires_on_event(clean_dozor) -> None:
         "errors", {"from_": "monitor@server", "subject": "Авария насоса"}
     )
     assert texts == [
-        "Дозор: письмо от monitor@server — «Авария насоса» (ящик errors)"
+        "Дозор: письмо от monitor@server - 'Авария насоса' (ящик errors)"
     ]
     assert texts[0] in builtin.ALERTS
 
